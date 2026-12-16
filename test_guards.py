@@ -54,6 +54,8 @@ class GuardTests(unittest.TestCase):
         with patch.object(wall, "run_task") as start:
             wall._route("report", None, before)
             start.assert_not_called()
+        wall._route("no", "request", before - 1)
+        self.assertEqual(wall.decision_id, "request")
         wall._route("yes", "request", before)
         self.assertTrue(wall.decision.is_set())
         self.assertFalse(any(map(is_stop, ("Bを一時停止", "全部止めないで"))))
@@ -149,3 +151,78 @@ class GuardTests(unittest.TestCase):
         worker.lane.paused.set()
         wall._route("resume A", None, before)
         self.assertTrue(worker.lane.paused.is_set())
+
+    def test_urgent_routing_uses_the_same_stop_scope(self):
+        from agent_eyes.server import is_stop
+        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
+                              ("全部、止めて", "abc"), ("全員、停止", "abc"), ("Aだけ、止めて", "a"),
+                              ("Aの作業を、止めて", "a"), ("Agent A, stop", "a"), ("Aの方は止めて", "a"), ("全部止めて全部止めて", "abc"),
+                              ("Stop all! Stop!", "abc"), ("ちょっと待って、全部止めて", "abc"),
+                              ("Aを止めて、全部止めて", "abc"), ("pause B, stop all", "abc"),
+                              ("エーを止めて", "a"), ("シーを停止", "c"), ("Aの作業を止めて", "a")):
+            self.assertTrue(is_stop(phrase), phrase)
+            wall = Wall()
+            wall.route_voice(phrase)
+            self.assertEqual([k for k,w in wall.workers.items() if w.lane.cancel.is_set()], list(scope))
+
+    def test_older_resume_cannot_undo_pause(self):
+        wall = Wall()
+        worker = wall.workers["a"]
+        worker.status = "working"
+        before = wall.generation
+        wall.route_voice("pause A")
+        wall._route("resume A", None, before)
+        self.assertTrue(worker.lane.paused.is_set())
+        acknowledged = {"a": wall.generation}
+        wall.route_voice("pause B")
+        acknowledged["b"] = wall.generation
+        wall._route("resume A", None, before, acknowledged)
+        self.assertFalse(worker.lane.paused.is_set())
+
+    @patch("agent_eyes.cdp.urllib.request.urlopen")
+    @patch("agent_eyes.cdp._Ws")
+    def test_reader_disconnect_closes_tab_once(self, socket, urlopen):
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b'{"id":"demo","webSocketDebuggerUrl":"ws://localhost/demo"}')
+        socket.return_value.recv_text.side_effect = OSError
+        client = CdpClient("http://localhost:9224")
+        client._reader.join(1)
+        client.close()
+        self.assertEqual(urlopen.call_count, 2)
+        urlopen.assert_called_with("http://localhost:9224/json/close/demo", timeout=3)
+
+    def test_previous_tasks_cannot_control_the_next_run(self):
+        wall = Wall()
+        before = wall.generation
+        with patch("threading.Thread.start"):
+            wall.run_task("a", "report")
+        worker = wall.workers["a"]
+        wall._route("pause A", None, before)
+        self.assertFalse(worker.lane.paused.is_set())
+        wall._route("pause A", None, before, {"a": wall.started_at["a"]})
+        self.assertTrue(worker.lane.paused.is_set())
+        worker.lane.busy.release()
+
+    def test_stop_while_start_response_is_pending(self):
+        import io
+        import json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        before = wall.generation
+
+        def post(text, client, sequence):
+            data = dict(text=text, client=client, sequence=sequence, generation=before, defer=True)
+            body = json.dumps(data).encode()
+            handler = Mock(path="/voice", headers={"Content-Length":str(len(body))}, rfile=io.BytesIO(body))
+            Handler.do_POST(handler)
+
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            post("demo", "caller", 2)
+            a, b = wall.workers["a"], wall.workers["b"]
+            self.assertTrue(a.lane.busy.locked())
+            post("stop A", "other", 3)
+            post("stop A", "caller", 1)
+            self.assertFalse(a.lane.cancel.is_set())
+            post("stop A", "caller", 3)
+            self.assertTrue(a.lane.cancel.is_set())
+            self.assertFalse(b.lane.cancel.is_set())

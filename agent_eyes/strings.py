@@ -11,7 +11,7 @@ STRINGS = {
         "clarify": "Which agent?",
         "offline": "Offline demo",
         "details": "Details",
-        "silent": "Audio unavailable. Text mode.",
+        "silent": "Audio unavailable. Use the buttons for decisions.",
 
         "approve": "Approve",
         "reject": "Reject",
@@ -77,7 +77,7 @@ STRINGS = {
         "clarify": "どの担当ですか？",
         "offline": "オフラインデモ",
         "details": "詳細",
-        "silent": "音声を利用できないため文字で表示します。",
+        "silent": "音声を利用できません。判断にはボタンを使ってください。",
 
         "approve": "承認",
         "reject": "却下",
