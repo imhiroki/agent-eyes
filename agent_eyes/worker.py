@@ -119,8 +119,8 @@ class Worker:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])
 
-    def _launch(self, app):
-        result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app})
+    def _launch(self, app, **options):
+        result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
         if "no_new_window" in result:
             raise McpError(t("window_error"))
 
@@ -166,9 +166,7 @@ class Worker:
         url = payload.get("url") or "https://example.com"
         self.say_view(t("browse_start", url=url))
         self.lane.wait()
-        self.client.call_tool("launch_app",
-                              {"display_id": self.display_id, "app": "Safari",
-                               "open": url})
+        self._launch("Safari", open=url)
         self.lane.wait(3.0)
         self._move(640, 500)
         self._computer("scroll", coordinate=[640, 500],
