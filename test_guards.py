@@ -271,6 +271,7 @@ class GuardTests(unittest.TestCase):
             ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
             ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
             ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Stop, A stop, A. Stop all.", "abc"), ("Stop, A stop, A.", "a"),
             ("Stop, A. Stop, A.", "a"), ("Stop, A. Stop, A. Stop all.", "abc"), ("Stop, agent A. Stop, agent A.", "a"),
             ("A, stop. A, stop.", "a"), ("Agent A, stop. Agent A, stop.", "a"), ("Stop stop A", "a"),
             ("Aを止めてください全部、止めて", "abc"), ("Aを停止して全部、停止", "abc"), ("Stop agent A stop, agent A. Stop all.", "abc"),

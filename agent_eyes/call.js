@@ -123,13 +123,13 @@ function observeGeneration(value) {
 }
 async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
-  interrupt();
+  if (number > latestSent) interrupt();
   const turn = epoch;
   const caller = client;
   try { context ||= new AudioContext({sampleRate:16000}); } catch { reply.textContent = labels.silent; }
   announceStop = false;
   latestSent = Math.max(latestSent, number);
-  awaitingReply = number;
+  if (number === latestSent) awaitingReply = number;
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
@@ -147,11 +147,13 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
       if (number === latestSent && result.barrier === clock.barrier) reply.textContent = labels.failed;
       return;
     }
-    if (turn !== epoch || result.generation < clock.generation) return;
+    const slot = result.stopped_slot;
+    const stillStopped = slot && result.barrier === clock.barrier && clock.started?.[slot] <= result.generation;
+    if (turn !== epoch || number !== latestSent || (!stillStopped && result.generation < clock.generation)) return;
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
-    await context.resume();
+    try { await context?.resume(); } catch { /* say handles audio fallback. */ }
     if (!speaking && playback === epoch) say(result.reply);
   } catch {
     if (caller === client && awaitingReply === number && number === latestSent) reply.textContent = labels.failed;

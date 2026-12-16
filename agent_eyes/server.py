@@ -73,7 +73,7 @@ class Wall:
     def clock(self):
         with self.lock:
             return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
-                    "stop_origin": self.stop_origin}
+                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -346,7 +346,7 @@ def stop_target(text):
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
     phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
     phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
-    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+((?:agent)?[abc])(?=[.!?。]|$)", r"\1stop\2", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+((?:agent)?[abc])(?=stop|[.!?。]|$)", r"\1stop\2", phrase)
     phrase = re.sub(r"(^|[;,、。.!?]|(?<=止めて)|(?<=停止)|(?<=とめて)|(?<=ストップ))((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
     phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
     phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
@@ -526,6 +526,7 @@ class Handler(BaseHTTPRequestHandler):
                             WALL.started_by[slot] = turn
                             WALL.stop_watermark[client] = max(sequence_id, WALL.stop_watermark.get(client, -1))
                 clock = WALL.clock()
+                clock["stopped_slot"] = next((s for s, v in WALL.stopped_at.items() if v > before), None)
                 clock["stopped_all"] = WALL.barrier > before
                 clock["applied"] = {slot: version for slot in WALL.workers
                                     if (version := max(WALL.started_at[slot], WALL.paused_at[slot])) > before}

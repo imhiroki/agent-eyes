@@ -211,22 +211,6 @@ test('stop during capture discards the old buffer without blocking announcements
   assert.equal(vm.runInNewContext('recognizing', runtime), 0);
 });
 
-test('a status update before the stop response still allows one acknowledgement', async () => {
-  const {runtime} = await utterances(0);
-  const spoken = [];
-  runtime.say = text => spoken.push(text);
-  let finish;
-  runtime.fetch = () => new Promise(resolve => { finish = resolve; });
-  const stop = runtime.command('stop all');
-  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:vm.runInNewContext('[client, sequence]', runtime)};
-  runtime.observeGeneration({...result, barrier:0.5, generation:0.5, stop_origin:['other',1]});
-  runtime.observeGeneration(result);
-  assert.deepEqual(spoken, ['Stopped']);
-  finish({ok:true, json:async () => result});
-  await stop;
-  assert.deepEqual(spoken, ['Stopped']);
-});
-
 test('voice replies include only a heard, unchanged decision', async () => {
   for (const mode of ['heard', 'interrupted', 'replaced']) {
     const {runtime, recognitions, processor} = await utterances(0);
@@ -275,6 +259,7 @@ test('own stop acknowledgement precedes results even if another worker pauses', 
   const stop = runtime.command('stop all');
   const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:origin};
   const events = [{id:1, kind:'result', slot:'a', text:'Done'}];
+  runtime.observeGeneration({...result, generation:0.5, barrier:0.5, stop_origin:['other',1]});
   runtime.observeGeneration({...result, generation:2});
   runtime.showEvents(events);
   assert.deepEqual(messages, ['Stopped', 'A. Done']);
