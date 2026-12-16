@@ -20,6 +20,7 @@ STRINGS = {
         "link": "link",
 
         "title": "agent-eyes",
+        "summary_error": "Local summary unavailable.",
         "window_error": "No new window on this display. Input cancelled.",
         "hint": "Say “start demo”, “status”, or “stop A”.",
         "call": "Start call",
@@ -84,6 +85,7 @@ STRINGS = {
         "link": "リンク",
 
         "title": "agent-eyes",
+        "summary_error": "要約を取得できませんでした。",
         "window_error": "専用画面にウィンドウが開かなかったため、入力を中止しました。",
         "hint": "「デモ開始」「今どこまで？」「Aを止めて」と話しかけてください。",
         "call": "通話開始",
@@ -137,7 +139,7 @@ STRINGS = {
     },
 }
 
-LANG = os.getenv("AGENT_EYES_LANG", os.getenv("AGENTWALL_LANG", "en"))
+LANG = os.getenv("AGENT_EYES_LANG", "en")
 
 
 def t(key, **kw):
