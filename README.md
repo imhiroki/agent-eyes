@@ -16,9 +16,13 @@ See [docs/concept.md](docs/concept.md) for the idea in short.
 
 ## Internationalisation
 
-English is the canonical language. All user-facing strings live in
-`agent_eyes/strings.py`, keyed by locale, so a new language is one more
-dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
+English is the default. Set `AGENT_EYES_LANG=ja` before starting the server
+to get Japanese progress messages, spoken replies and sample report text.
+The dashboard controls remain in English. The message catalog lives in
+`agent_eyes/strings.py`.
+
+Run `python3 -m unittest discover` to check the package and startup settings
+without starting a live server.
 
 ## Running it
 
@@ -35,7 +39,7 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
 3. Start the workspace
    ```sh
    ./run.sh   # http://127.0.0.1:8765
-   # To use Japanese on another port, run this instead
+   # For Japanese narration on another port, run this instead
    AGENT_EYES_LANG=ja AGENT_EYES_PORT=8766 ./run.sh
    ```
 4. Open `http://127.0.0.1:8765` for the default command or `http://127.0.0.1:8766` for the Japanese example. Press "Start demo (all)", a per-agent task button, or use the voice entry box.
