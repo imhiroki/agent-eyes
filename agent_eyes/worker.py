@@ -35,7 +35,7 @@ class Worker:
     # -- lifecycle ------------------------------------------------------
     def start(self):
         self.client = McpClient([AGENT_SCREEN_BIN, "mcp"])
-        self.client.initialize(name=f"agent-wall-{self.slot}")
+        self.client.initialize(name=f"agent-eyes-{self.slot}")
         text, _ = self.client.call_tool(
             "create_display", {"title": f"{self.name}: workspace"})
         # create_display returns text describing the display incl. its id

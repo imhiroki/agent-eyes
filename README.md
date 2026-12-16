@@ -17,8 +17,8 @@ See [docs/concept.md](docs/concept.md) for the idea in short.
 ## Internationalisation
 
 English is the canonical language. All user-facing strings live in
-`agentwall/strings.py`, keyed by locale, so a new language is one more
-dict plus `AGENTWALL_LANG=<locale>` (a Japanese locale ships as a sample).
+`agent_eyes/strings.py`, keyed by locale, so a new language is one more
+dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
 
 ## Running it
 
@@ -29,22 +29,24 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
    - On first run, grant **Screen Recording** and **Accessibility** in Agent Screen's settings screen (macOS only lets the user grant these in person).
 2. Start the Chromium used by the browser form
    ```sh
-   docker run -d --name agentwall-chrome -p 9223:9222 zenika/alpine-chrome \
+   docker run -d --name agent-eyes-chrome -p 9223:9222 zenika/alpine-chrome \
      --remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 --no-sandbox --disable-gpu about:blank
    ```
 3. Start the workspace
    ```sh
    ./run.sh   # http://127.0.0.1:8765
+   # To use Japanese on another port, run this instead
+   AGENT_EYES_LANG=ja AGENT_EYES_PORT=8766 ./run.sh
    ```
-4. Open `http://127.0.0.1:8765` in a browser and press "Start demo (all)", a per-agent task button, or use the voice entry box.
+4. Open `http://127.0.0.1:8765` for the default command or `http://127.0.0.1:8766` for the Japanese example. Press "Start demo (all)", a per-agent task button, or use the voice entry box.
 
 ## Layout
 
-- `agentwall/server.py` — the workspace view (tiles, synthetic pointers, viewpoint stream, voice entry)
-- `agentwall/worker.py` — a worker on an Agent Screen virtual display (over MCP, background input only)
-- `agentwall/browser_worker.py` — a worker driving the dedicated Chromium over CDP (in-page synthetic cursor)
-- `agentwall/strings.py` — externalised UI/narration strings (English canonical, locale-ready)
-- `agentwall/mcp_client.py` / `agentwall/cdp.py` — minimal dependency-free clients
+- `agent_eyes/server.py` — the workspace view (tiles, synthetic pointers, viewpoint stream, voice entry)
+- `agent_eyes/worker.py` — a worker on an Agent Screen virtual display (over MCP, background input only)
+- `agent_eyes/browser_worker.py` — a worker driving the dedicated Chromium over CDP (in-page synthetic cursor)
+- `agent_eyes/strings.py` — externalised UI/narration strings (English canonical, locale-ready)
+- `agent_eyes/mcp_client.py` / `agent_eyes/cdp.py` — minimal dependency-free clients
 
 ## Notes
 

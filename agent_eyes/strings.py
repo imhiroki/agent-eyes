@@ -2,7 +2,7 @@
 
 English is the canonical language. Every user-facing string the wall
 shows or speaks lives here so a locale can be added by dropping in one
-more dict and setting AGENTWALL_LANG (e.g. AGENTWALL_LANG=ja).
+more dict and setting AGENT_EYES_LANG (e.g. AGENT_EYES_LANG=ja).
 """
 import os
 
@@ -63,7 +63,7 @@ STRINGS = {
     },
 }
 
-LANG = os.environ.get("AGENTWALL_LANG", "en")
+LANG = os.environ.get("AGENT_EYES_LANG", "en")
 
 
 def t(key, **kw):
