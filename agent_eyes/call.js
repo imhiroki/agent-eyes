@@ -98,14 +98,14 @@ const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
 let client = newClient();
 let sequence = 0, latestSent = 0;
 let awaitingReply = null, confirmedStop = 0;
-let announceStop = false;
+const stopNotices = [];
 const pendingStops = new Set();
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
-function confirmStop(number) {
-  confirmedStop = number;
-  reply.textContent = labels.stopped;
-  if (speaking) announceStop = true;
-  else say(labels.stopped);
+function announceStop(text, number, slot, generation) {
+  if (number) confirmedStop = number;
+  reply.textContent = text;
+  if (speaking) stopNotices.push({text, slot, generation});
+  else say(text);
 }
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
@@ -118,21 +118,20 @@ function observeGeneration(value) {
     recognizing = 0;
     stopGeneration++;
     interrupt();
-    announceStop = false;
-    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) confirmStop(value.stop_origin[1]);
+    stopNotices.length = 0;
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped, value.stop_origin[1]);
   }
   clock = value;
 }
 async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence, urgent = false) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
-  if (number > latestSent) interrupt();
+  if (capturedGeneration === undefined && number > latestSent) interrupt();
   const turn = epoch;
   const caller = client;
   try { context ||= new AudioContext({sampleRate:16000}); } catch { reply.textContent = labels.silent; }
-  announceStop = false;
   latestSent = Math.max(latestSent, number);
   if (number === latestSent) awaitingReply = number;
-  if (urgent) pendingStops.add(number);
+  if (urgent || /stop|停止|止めて|とめて|ストップ/i.test(text)) pendingStops.add(number);
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
@@ -143,23 +142,17 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     observeGeneration(result);
     if (caller !== client) return;
-    if (result.stopped_all && result.session === clock.session && number === latestSent && number > confirmedStop) {
-      confirmStop(number);
-    }
+    if (result.stopped_all) return;
     if (!result.ok) {
-      if (result.reply) {
-        if (number > confirmedStop && result.barrier === clock.barrier) {
-          reply.textContent = result.reply;
-          say(result.reply);
-        }
-        return;
-      }
-      if (number === latestSent && result.barrier === clock.barrier) reply.textContent = labels.failed;
+      if (result.barrier !== clock.barrier) return;
+      if (result.reply && number > confirmedStop) announceStop(result.reply);
+      else if (!result.reply && number === latestSent && (capturedGeneration === undefined || capturedGeneration === stopGeneration)) reply.textContent = labels.failed;
       return;
     }
     const slot = result.stopped_slot;
-    const stillStopped = slot && !result.stopped_all && result.barrier === clock.barrier && clock.started?.[slot] <= result.generation;
-    if (!stillStopped && (turn !== epoch || number !== latestSent || result.generation < clock.generation)) return;
+    const stillStopped = slot && result.barrier === clock.barrier && clock.started?.[slot] <= result.generation;
+    if (stillStopped) return announceStop(result.reply, null, slot, result.generation);
+    if (turn !== epoch || number !== latestSent || result.generation < clock.generation) return;
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
@@ -210,7 +203,7 @@ function showEvents(events) {
 }
 function hangup() {
   pendingStops.clear();
-  announceStop = false;
+  stopNotices.length = 0;
   awaitingReply = null;
   acknowledged = {};
   failedDecision = spokenDecision = null;
@@ -257,9 +250,8 @@ phone.onclick = async () => {
       const audio = new Blob(chunks);
       chunks = [];
       speaking = false;
-      if (announceStop) {
-        announceStop = false;
-        say(labels.stopped);
+      for (const notice of stopNotices.splice(0)) {
+        if (!notice.slot || clock.started?.[notice.slot] <= notice.generation) say(notice.text);
       }
       const session = stream, captured = generation, target = decision, stamp = version, order = number;
       if (captured !== stopGeneration) return;

@@ -346,7 +346,7 @@ def stop_target(text):
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
     phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
     phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
-    compact = re.sub(r"[,、。.!?]+", "", phrase)
+    compact = re.sub(r"[,、。.!?]+", "", re.sub(r"^(?:ok|okay|wait|status)[,、。.!?]+", "", phrase)).replace("stopallagents", "stopall")
     if re.fullmatch(r"(?:stop(?:all|everything|(?:agent)?[abc]))+", compact):
         phrase = compact
     elif re.fullmatch(r"(?:(?:agent)?[abc]stop)+(?:stop(?:all|everything))?", compact):

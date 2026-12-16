@@ -271,6 +271,7 @@ class GuardTests(unittest.TestCase):
             ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
             ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
             ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Stop, A. Stop, A. Stop all agents.", "abc"), ("OK. Stop, A. Stop, A.", "a"),
             ("Stop A stop, A, stop, A. Stop all.", "abc"), ("Stop A stop, A, stop, A.", "a"),
             ("Stop. A. Stop. A. Stop all.", "abc"), ("Stop! A! Stop! A! Stop all!", "abc"),
             ("Stop, A, stop, A, stop all.", "abc"), ("Stop, A, stop, A, stop, A.", "a"),
