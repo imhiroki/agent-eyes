@@ -17,4 +17,4 @@
 
 Chromium and Irodori run separately. No speech model, reference recording or browser binary ships here. See each distribution for its terms.
 
-The optional Docker example uses [alpine-chrome](https://github.com/Zenika/alpine-chrome). The user installs the image separately. Separate installations have no pinned version unless noted.
+The optional Docker example uses [alpine-chrome](https://github.com/Zenika/alpine-chrome). The Docker example uses the floating latest tag. The [image build project](https://github.com/jlandure/alpine-chrome/blob/master/LICENSE) uses Apache-2.0. Chromium and the packages in the image retain their own licenses. The user installs the image separately. Separate installations have no pinned version unless noted.
