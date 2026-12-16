@@ -174,13 +174,13 @@ class Wall:
 WALL = Wall()
 
 HTML = r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Agent Eyes — a visible workspace for agents</title>
+<html lang="@lang"><meta name="viewport" content="width=device-width,initial-scale=1"><head><meta charset="utf-8">
+<title>agent-eyes</title>
 <style>
   body{background:#0b0e13;color:#e8ecf1;font-family:-apple-system,"Hiragino Sans",sans-serif;margin:0;padding:16px}
   h1{font-size:18px;margin:0 0 4px}
   .sub{color:#9aa7b4;font-size:12px;margin-bottom:12px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px}
   .tile{background:#12161d;border:1px solid #2a3342;border-radius:12px;padding:10px}
   .tile h2{font-size:14px;margin:0 0 6px}
   .screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/10}
@@ -191,24 +191,33 @@ HTML = r"""<!doctype html>
   .status{font-size:12px;color:#9aa7b4;margin-top:6px;min-height:16px}
   .bar{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
   button{background:#1d2635;color:#e8ecf1;border:1px solid #3a465c;border-radius:8px;padding:7px 12px;cursor:pointer}
-  input{background:#12161d;color:#e8ecf1;border:1px solid #3a465c;border-radius:8px;padding:7px 10px;width:340px}
+  input{background:#12161d;color:#e8ecf1;border:1px solid #3a465c;border-radius:8px;padding:7px 10px;max-width:90%;width:280px}
   #log{background:#12161d;border:1px solid #2a3342;border-radius:12px;padding:10px;height:180px;overflow:auto;font-size:12px;line-height:1.7}
   .ev-a{color:#ffab91}.ev-b{color:#a5d8ff}.ev-c{color:#b2f2bb}.ev-error{color:#ff8787}
 </style></head><body>
-<h1>Agent Eyes — a visible workspace for agents</h1>
-<div class="sub">Each agent works on its own isolated screen (a virtual display or a dedicated browser). Your pointer, focus and screen are never used.</div>
+<h1>agent-eyes</h1>
+<div class="sub">@hint</div>
 <div class="bar">
-  <input id="cmd" placeholder="Voice entry (e.g. write a report / calculate / open the browser)">
-  <button onclick="sendCmd()">Send (spoken reply)</button>
-  <button onclick="task('a','report')">A: Report</button>
-  <button onclick="task('b','calc')">B: Calculate</button>
-  <button onclick="task('c','browse')">C: Browser</button>
-  <button onclick="demoAll()">Start demo (all)</button>
+  <button id="phone" style="background:#126545">@call</button>
+  <button onclick="command('stop')">@stop</button>
+  <input id="cmd" placeholder="@entry">
+  <button onclick="command(document.getElementById('cmd').value)">@send</button>
+  <button onclick="command('report')">A · @report</button>
+  <button onclick="command('calc')">B · @calc</button>
+  <button onclick="command('browser')">C · @browse</button>
+  <button onclick="command('demo')">@demo</button>
 </div>
+<output id="reply"></output><details><summary>@transcript</summary><div id="history"></div></details>
+<aside id="decision" hidden>@decision
+<button onclick="command('approve')">@approve</button>
+<button onclick="command('reject')">@reject</button>
+</aside>
 <div class="grid" id="grid"></div>
-<h3 style="margin:14px 0 6px;font-size:14px">Stream of viewpoints</h3>
+<h3>@log</h3>
 <div id="log"></div>
 <script>
+const labels = @labels;
+const gainDb = @gain;
 const SLOTS = {a:{name:'Claude-A',color:'#ff7847'},b:{name:'Codex-B',color:'#47c2ff'},c:{name:'Browser-C',color:'#7dff8a'}};
 const grid = document.getElementById('grid');
 for (const [slot, info] of Object.entries(SLOTS)) {
@@ -216,30 +225,31 @@ for (const [slot, info] of Object.entries(SLOTS)) {
   d.innerHTML = `<h2 style="color:${info.color}">${info.name}</h2>
     <div class="screen"><img id="img-${slot}">
       <div class="ptr" id="ptr-${slot}"><div class="tri" style="border-left-color:${info.color};border-top-color:${info.color}"></div><div class="tag" style="background:${info.color}">${info.name}</div></div>
-    </div><div class="status" id="st-${slot}">idle</div>`;
+    </div><div class="status" id="st-${slot}">@idle</div>`;
   grid.appendChild(d);
 }
-async function task(slot, kind){ await fetch('/task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot,kind})}); }
-async function demoAll(){ task('a','report'); task('b','calc'); task('c','browse'); }
-async function sendCmd(){
-  const text = document.getElementById('cmd').value;
-  const r = await fetch('/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
-  const j = await r.json();
-  if (j.audio) { const a = new Audio(j.audio); a.play(); }
-}
+@script
 async function refresh(){
   const s = await (await fetch('/status')).json();
+  document.querySelector('#decision').hidden = s.workers.c.status !== 'waiting';
   for (const [slot,w] of Object.entries(s.workers)){
     document.getElementById('img-'+slot).src = '/shot/'+slot+'.png?'+Date.now();
-    document.getElementById('st-'+slot).textContent = w.status + (w.last_view ? ' — '+w.last_view : '');
+    document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
     const p = document.getElementById('ptr-'+slot);
     p.style.left = (w.pointer.x*100)+'%'; p.style.top = (w.pointer.y*100)+'%';
   }
-  const ev = await (await fetch('/events')).json();
-  document.getElementById('log').innerHTML = ev.events.slice(-40).map(e=>
-    `<div class="ev-${e.kind==='error'?'error':e.slot}">[${e.t}] ${SLOTS[e.slot].name}: ${e.text}</div>`).join('');
+  showEvents(s.events);
 }
-setInterval(refresh, 1200); refresh();
+async function poll() {
+  try {
+    await refresh();
+  } catch {
+    reply.textContent = labels.failed;
+  } finally {
+    setTimeout(poll, 1200);
+  }
+}
+poll();
 </script></body></html>"""
 
 
@@ -264,7 +274,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/identity":
             return self._json({"demo": "agent-eyes"})
         if self.path == "/" or self.path.startswith("/?"):
-            body = HTML.encode("utf-8")
+            labels = dict(STRINGS["en"], **STRINGS.get(LANG, {}))
+            page = HTML.replace("@labels", json.dumps(labels)).replace("@lang", LANG)
+            page = page.replace("@gain", str(float(os.getenv("AGENT_EYES_GAIN_DB", "-9.9"))))
+            for key, value in labels.items():
+                if isinstance(value, str):
+                    page = page.replace("@" + key, value)
+            body = page.replace("@script", Path(__file__).with_name("call.js").read_text()).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
