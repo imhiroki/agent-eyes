@@ -10,14 +10,15 @@ import base64
 import time
 
 from .cdp import CdpClient, CdpError
+from .call import Lane
 from .strings import t
 
 CURSOR_JS = """
 (() => {
-  let el = document.getElementById('__agentwall_cursor');
+  let el = document.getElementById('__agent_eyes_cursor');
   if (!el) {
     el = document.createElement('div');
-    el.id = '__agentwall_cursor';
+    el.id = '__agent_eyes_cursor';
     el.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;'
       + 'pointer-events:none;transition:left .45s ease,top .45s ease;'
       + 'font:12px sans-serif;color:#fff;';
@@ -34,6 +35,7 @@ CURSOR_JS = """
 
 class BrowserWorker:
     def __init__(self, slot, name, color, emit, cdp_base="http://127.0.0.1:9223"):
+        self.lane = Lane()
         self.slot = slot
         self.name = name
         self.color = color
@@ -68,7 +70,7 @@ class BrowserWorker:
         self.pointer = {"x": x / self.viewport["width"],
                         "y": y / self.viewport["height"]}
         self.client.call("Runtime.evaluate", {"expression": (
-            "(() => { const el = document.getElementById('__agentwall_cursor');"
+            "(() => { const el = document.getElementById('__agent_eyes_cursor');"
             f" if (el) {{ el.style.left = '{int(x)}px'; el.style.top = '{int(y)}px'; }} }})()")})
         self.client.call("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": x, "y": y})
@@ -92,7 +94,7 @@ class BrowserWorker:
 
     # -- demo task --------------------------------------------------------
     def run_task(self, kind, payload=None):
-        if self.client is None:
+        if self.client is None or self.client.closed:
             self.start()
         self.status = "working"
         try:

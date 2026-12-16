@@ -36,10 +36,10 @@ def speak(text):
     if not TTS_URL:
         return None
     out = os.path.join(WORK_DIR, f"say-{time.time_ns()}.wav")
-    body = json.dumps({"text": text, "out": out, "seed": int(os.getenv("AGENT_EYES_SEED", "11"))}).encode("utf-8")
-    req = urllib.request.Request(TTS_URL, data=body,
-                                 headers={"Content-Type": "application/json"})
     try:
+        body = json.dumps({"text": text, "out": out, "seed": int(os.getenv("AGENT_EYES_SEED", "11"))}).encode("utf-8")
+        req = urllib.request.Request(TTS_URL, data=body,
+                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as resp:
             resp.read()
         return out if os.path.exists(out) else None
@@ -62,8 +62,14 @@ class Wall:
 
     def run_task(self, slot, kind, payload=None):
         w = self.workers[slot]
-        threading.Thread(target=self._run, args=(w, kind, payload),
-                         daemon=True).start()
+        if not w.lane.busy.acquire(False):
+            return False
+        try:
+            threading.Thread(target=self._run, args=(w, kind, payload), daemon=True).start()
+        except RuntimeError:
+            w.lane.busy.release()
+            raise
+        return True
 
     def _run(self, w, kind, payload):
         try:
@@ -72,20 +78,26 @@ class Wall:
             emit(w.slot, "error", str(e)[:300])
             w.status = "error"
 
+        finally:
+            w.lane.busy.release()
+
     def route_voice(self, text):
         """Demo keyword router: spoken
         instructions pick a worker and a task. Returns a spoken reply."""
         low = text.lower().replace(" ", "")
         if "計算" in low or "calc" in low or "compute" in low:
-            self.run_task("b", "calc", {})
+            if not self.run_task("b", "calc", {}):
+                return t("busy")
             return t("voice_reply_calc")
         if ("ブラウザ" in low or "ページ" in low or "サイト" in low
                 or "browser" in low or "page" in low or "site" in low):
-            self.run_task("c", "browse", {})
+            if not self.run_task("c", "browse", {}):
+                return t("busy")
             return t("voice_reply_browse")
         if ("報告" in low or "レポート" in low or "書いて" in low
                 or "report" in low or "write" in low):
-            self.run_task("a", "report", {})
+            if not self.run_task("a", "report", {}):
+                return t("busy")
             return t("voice_reply_report")
         return t("voice_reply_fallback")
 
@@ -227,8 +239,8 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         data = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/task":
-            WALL.run_task(data["slot"], data["kind"], data.get("payload"))
-            self._json({"ok": True})
+            ok = WALL.run_task(data["slot"], data["kind"], data.get("payload"))
+            self._json({"ok": ok}, 200 if ok else 409)
         elif self.path == "/voice":
             reply = WALL.route_voice(data.get("text", ""))
             emit("a", "view", t("voice_event", text=data.get('text', ''), reply=reply))

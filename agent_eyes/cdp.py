@@ -144,12 +144,13 @@ class CdpClient:
             with self._send_lock:
                 if self.closed:
                     raise CdpError("CDP disconnected")
-                self.ws.send_text(json.dumps(
-                    {"id": mid, "method": method, "params": params or {}}))
+                try:
+                    self.ws.send_text(json.dumps(
+                        {"id": mid, "method": method, "params": params or {}}))
+                except OSError as exc:
+                    self._disconnect()
+                    raise CdpError("CDP send failed") from exc
             received = ev.wait(timeout)
-        except OSError as exc:
-            self._disconnect()
-            raise CdpError("CDP send failed") from exc
         finally:
             with self._lock:
                 msg = self._pending.pop(mid)["msg"]

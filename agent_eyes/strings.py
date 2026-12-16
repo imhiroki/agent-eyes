@@ -8,43 +8,8 @@ import os
 
 STRINGS = {
     "en": {
-        "clarify": "Which agent?",
-        "offline": "Offline demo",
-        "details": "Details",
-        "silent": "Audio unavailable. Text mode.",
-
-        "approve": "Approve",
-        "reject": "Reject",
-        "paused": "Paused",
-        "transcript": "Call transcript",
-        "link": "link",
-
-        "title": "agent-eyes",
-        "window_error": "No new window on this display. Input cancelled.",
-        "hint": "Say “start demo”, “status”, or “stop A”.",
-        "call": "Start call",
-        "end": "End call",
-        "failed": "Check microphone, Whisper and Irodori.",
-        "entry": "Type a command",
-        "send": "Send",
-        "report": "Report",
-        "calc": "Calculate",
-        "browse": "Browser",
-        "demo": "Start A + B",
-        "log": "Activity",
-        "decision": "Open Details on the offline demo page? Say yes or no.",
-        "waiting": "Waiting for approval",
-        "working": "Working",
-        "ready": "Ready",
-        "done": "Done",
-        "idle": "Idle",
-        "error": "Task failed",
-        "stopped": "Stopped",
         "busy": "Already running",
-        "started": "Starting A and B",
-        "approved": "Opening the link",
-        "stop": "Stop all",
-
+        "window_error": "No new window on this display. Input cancelled.",
         "display_ready": "My virtual display is ready. I never touch the user's screen.",
         "unsupported_task": "Unsupported task: {kind}",
         "report_start": "I'll write a report in TextEdit. First I click the centre of my screen to focus input.",
@@ -72,43 +37,8 @@ STRINGS = {
         "voice_event": "Voice instruction: {text} -> {reply}",
     },
     "ja": {
-        "clarify": "どの担当ですか？",
-        "offline": "オフラインデモ",
-        "details": "詳細",
-        "silent": "音声を利用できないため文字で表示します。",
-
-        "approve": "承認",
-        "reject": "却下",
-        "paused": "一時停止中",
-        "transcript": "通話記録",
-        "link": "リンク",
-
-        "title": "agent-eyes",
-        "window_error": "専用画面にウィンドウが開かなかったため、入力を中止しました。",
-        "hint": "「デモ開始」「今どこまで？」「Aを止めて」と話しかけてください。",
-        "call": "通話開始",
-        "end": "通話終了",
-        "failed": "マイク、Whisper、Irodoriの接続を確認してください。",
-        "entry": "文字で指示",
-        "send": "送信",
-        "report": "報告書",
-        "calc": "計算",
-        "browse": "ブラウザ",
-        "demo": "AとBを開始",
-        "log": "見解ログ",
-        "decision": "オフラインのデモで詳細を開きますか？ はい、または、いいえで答えてください。",
-        "waiting": "判断待ち",
-        "working": "作業中",
-        "ready": "準備完了",
-        "done": "完了",
-        "idle": "待機中",
-        "error": "作業に失敗しました",
-        "stopped": "停止しました",
         "busy": "すでに作業中です",
-        "started": "AとBを開始します",
-        "approved": "リンクを開きます",
-        "stop": "全停止",
-
+        "window_error": "専用画面にウィンドウが開かなかったため、入力を中止しました。",
         "display_ready": "自分の仮想画面を用意しました。ユーザーの画面には触れません",
         "unsupported_task": "未対応のタスクです: {kind}",
         "report_start": "テキストエディットで報告書を書きます。まず画面中央を押して入力先を合わせます",
@@ -137,7 +67,7 @@ STRINGS = {
     },
 }
 
-LANG = os.getenv("AGENT_EYES_LANG", os.getenv("AGENTWALL_LANG", "en"))
+LANG = os.environ.get("AGENT_EYES_LANG", "en")
 
 
 def t(key, **kw):
