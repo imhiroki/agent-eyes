@@ -1,6 +1,6 @@
 # agent-eyes
 
-[英語原文（0fc79f2）](https://github.com/imhiroki/agent-eyes/blob/0fc79f2/README.md) の抜粋訳です。制約は英語原文をご確認ください。
+[英語原文（401d8ef）](https://github.com/imhiroki/agent-eyes/blob/401d8ef/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
 
 AとBにはmacOS 15以降のApple Silicon搭載MacとAgent Screenが必要です。仮想画面では同じユーザーアカウントを使います。Cには専用のChromiumを使います。
 
