@@ -8,6 +8,8 @@ import os
 
 STRINGS = {
     "en": {
+        "busy": "Already running",
+        "window_error": "No new window on this display. Input cancelled.",
         "display_ready": "My virtual display is ready. I never touch the user's screen.",
         "unsupported_task": "Unsupported task: {kind}",
         "report_start": "I'll write a report in TextEdit. First I click the centre of my screen to focus input.",
@@ -35,6 +37,8 @@ STRINGS = {
         "voice_event": "Voice instruction: {text} -> {reply}",
     },
     "ja": {
+        "busy": "すでに作業中です",
+        "window_error": "専用画面にウィンドウが開かなかったため、入力を中止しました。",
         "display_ready": "自分の仮想画面を用意しました。ユーザーの画面には触れません",
         "unsupported_task": "未対応のタスクです: {kind}",
         "report_start": "テキストエディットで報告書を書きます。まず画面中央を押して入力先を合わせます",

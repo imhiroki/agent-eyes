@@ -10,6 +10,7 @@ import base64
 import time
 
 from .cdp import CdpClient, CdpError
+from .call import Lane
 from .strings import t
 
 CURSOR_JS = """
@@ -34,6 +35,7 @@ CURSOR_JS = """
 
 class BrowserWorker:
     def __init__(self, slot, name, color, emit, cdp_base="http://127.0.0.1:9223"):
+        self.lane = Lane()
         self.slot = slot
         self.name = name
         self.color = color
@@ -92,7 +94,7 @@ class BrowserWorker:
 
     # -- demo task --------------------------------------------------------
     def run_task(self, kind, payload=None):
-        if self.client is None:
+        if self.client is None or self.client.closed:
             self.start()
         self.status = "working"
         try:

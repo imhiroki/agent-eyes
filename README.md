@@ -12,17 +12,13 @@ See [docs/concept.md](docs/concept.md) for the idea in short.
 - **Dedicated pointers**: each agent gets a synthetic pointer with its own colour and name tag, drawn over its tile in the workspace view. In the browser form, the same pointer is injected into the page itself.
 - **Non-interference**: your real pointer, focus and screen are never used (background input only; `real_input` is never used).
 - **A stream of viewpoints**: every agent narrates what it is doing and why, one line at a time, under the tiles — you see the reasoning, not just the result.
-- **Voice entry**: spoken or typed instructions (e.g. from the Saber voice pipeline's speech recognition, or the input box) start work, and status is spoken back through Irodori TTS (the local Saber TTS server at `127.0.0.1:18950`).
+- **Voice entry**: send a transcript to `/voice`. Set `AGENT_EYES_TTS_URL` to the local Irodori speech endpoint for spoken replies.
 
 ## Internationalisation
 
-English is the default. Set `AGENT_EYES_LANG=ja` before starting the server
-to get Japanese progress messages, spoken replies and sample report text.
-The dashboard controls remain in English. The message catalog lives in
-`agent_eyes/strings.py`.
-
-Run `python3 -m unittest discover` to check the package and startup settings
-without starting a live server.
+English is the canonical language. All user-facing strings live in
+`agent_eyes/strings.py`, keyed by locale, so a new language is one more
+dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
 
 ## Running it
 
@@ -33,16 +29,14 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
    - On first run, grant **Screen Recording** and **Accessibility** in Agent Screen's settings screen (macOS only lets the user grant these in person).
 2. Start the Chromium used by the browser form
    ```sh
-   docker run -d --name agent-eyes-chrome -p 9223:9222 zenika/alpine-chrome \
+   docker run -d --name agent-eyes-chrome -p 127.0.0.1:9223:9222 zenika/alpine-chrome \
      --remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 --no-sandbox --disable-gpu about:blank
    ```
 3. Start the workspace
    ```sh
-   ./run.sh   # http://127.0.0.1:8765
-   # For Japanese narration on another port, run this instead
-   AGENT_EYES_LANG=ja AGENT_EYES_PORT=8766 ./run.sh
+   ./run.sh   # http://127.0.0.1:8766
    ```
-4. Open `http://127.0.0.1:8765` for the default command or `http://127.0.0.1:8766` for the Japanese example. Press "Start demo (all)", a per-agent task button, or use the voice entry box.
+4. Open `http://127.0.0.1:8766` in a browser and press "Start demo (all)", a per-agent task button, or use the voice entry box.
 
 ## Layout
 

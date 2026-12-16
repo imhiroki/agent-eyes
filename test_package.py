@@ -11,11 +11,11 @@ class PackageTests(unittest.TestCase):
     def test_startup_settings(self):
         legacy_prefix = "AGENT" + "WALL"
         cases = [
-            ({}, "en", 8765),
-            ({f"{legacy_prefix}_LANG": "ja", f"{legacy_prefix}_PORT": "9999"}, "en", 8765),
+            ({}, "en", 8766),
+            ({f"{legacy_prefix}_LANG": "ja", f"{legacy_prefix}_PORT": "9999"}, "en", 8766),
             ({f"{legacy_prefix}_LANG": "en", "AGENT_EYES_LANG": "ja",
-              "AGENT_EYES_PORT": "8766"}, "ja", 8766),
-            ({f"{legacy_prefix}_LANG": "ja", "AGENT_EYES_LANG": "en"}, "en", 8765),
+              "AGENT_EYES_PORT": "9876"}, "ja", 9876),
+            ({f"{legacy_prefix}_LANG": "ja", "AGENT_EYES_LANG": "en"}, "en", 8766),
         ]
         script = """
 import runpy

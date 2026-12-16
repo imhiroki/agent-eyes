@@ -9,22 +9,27 @@ Design rules (from the project brief):
   dedicated synthetic pointer (per-agent colour + name) over the tile.
 """
 import base64
+import json
 import threading
 import time
 
 from .mcp_client import McpClient, McpError
 from .strings import t
+from .call import Lane
 
 AGENT_SCREEN_BIN = "/Applications/Agent Screen.app/Contents/MacOS/AgentScreen"
 
 
 class Worker:
-    def __init__(self, slot, name, color, emit):
+    def __init__(self, slot, name, color, emit, driver_factory=None):
+        self.lane = Lane()
         self.slot = slot
         self.name = name
         self.color = color
         self.emit = emit  # emit(slot, kind, text)
+        self.driver_factory = driver_factory or (lambda: McpClient([AGENT_SCREEN_BIN, "mcp"]))
         self.client = None
+        self.window_id = None
         self.display_id = None
         self.status = "idle"
         self.screenshot_png = None  # bytes
@@ -34,7 +39,7 @@ class Worker:
 
     # -- lifecycle ------------------------------------------------------
     def start(self):
-        self.client = McpClient([AGENT_SCREEN_BIN, "mcp"])
+        self.client = self.driver_factory()
         self.client.initialize(name=f"agent-eyes-{self.slot}")
         text, _ = self.client.call_tool(
             "create_display", {"title": f"{self.name}: workspace"})
@@ -67,6 +72,11 @@ class Worker:
             time.sleep(2.0)
 
     def _computer(self, action, **kw):
+        if action != "screenshot":
+            self.lane.wait()
+            self._check_window()
+            if self.lane.cancel.is_set():
+                self.lane.wait()
         args = {"display_id": self.display_id, "action": action}
         args.update(kw)
         text, image = self.client.call_tool("computer", args)
@@ -90,7 +100,7 @@ class Worker:
             nx = sx + (x - sx) * i / steps
             ny = sy + (y - sy) * i / steps
             self._computer("mouse_move", coordinate=[nx, ny], screenshot=False)
-            time.sleep(0.06)
+            self.lane.wait(0.06)
 
     def say_view(self, text):
         self.emit(self.slot, "view", text)
@@ -114,25 +124,44 @@ class Worker:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])
 
-    def _fresh_launch(self, app):
-        """Launch an app guaranteeing a window on *this* display.
+    def _check_window(self, launching=False):
+        result, _ = self.client.call_tool("list_windows", {"display_id": self.display_id})
+        try:
+            windows = json.loads(result)["windows"]
+            if not isinstance(windows, list):
+                raise McpError(t("window_error"))
+            ids = [entry["windowId"] for entry in windows]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if not ids:
+            self.window_id = None
+            if launching:
+                return False
+        if not self.window_id or ids != [self.window_id]:
+            raise McpError(t("window_error"))
 
-        If the app is already running with its window on an older (ended)
-        display, launch_app returns no_new_window and keyboard input has
-        nowhere to go. Quitting the leftover instance first avoids that.
-        """
-        import subprocess
-        subprocess.run(["pkill", "-x", app],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(0.6)
-        return self.client.call_tool(
-            "launch_app", {"display_id": self.display_id, "app": app})
+        return True
+
+    def _launch(self, app, **options):
+        if self.window_id and self._check_window(launching=True):
+            return
+        result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
+        try:
+            reply = json.loads(result)
+            window_id = reply["window"]["windowId"]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if type(window_id) is not int or window_id <= 0 or reply.get("reason"):
+            raise McpError(t("window_error"))
+
+        self.window_id = window_id
 
     def _task_report(self, payload):
         lines = payload.get("lines") or t("report_default_lines")
         self.say_view(t("report_start"))
-        self._fresh_launch("TextEdit")
-        time.sleep(1.5)
+        self.lane.wait()
+        self._launch("TextEdit")
+        self.lane.wait(1.5)
         self._move(640, 400)
         self._computer("left_click", coordinate=[640, 400])
         for i, line in enumerate(lines):
@@ -140,15 +169,16 @@ class Worker:
             self._computer("type", text=line, screenshot=False)
             self._computer("key", text="Return", screenshot=False)
             self._move(300 + i * 120, 300 + i * 40)
-            time.sleep(0.4)
+            self.lane.wait(0.4)
         self._computer("screenshot")
         self.say_view(t("report_done"))
 
     def _task_calc(self, payload):
         expr = payload.get("expression") or "128+256"
         self.say_view(t("calc_start", expr=expr))
-        self._fresh_launch("Calculator")
-        time.sleep(2.0)
+        self.lane.wait()
+        self._launch("Calculator")
+        self.lane.wait(2.0)
         self._move(640, 400)
         self._computer("left_click", coordinate=[640, 400])
         key_names = {"+": "plus", "-": "minus", "*": "asterisk",
@@ -156,27 +186,24 @@ class Worker:
         keys = [key_names.get(ch, ch)
                 for ch in expr.replace("x", "*").replace("÷", "/")]
         for k in keys:
-            # screenshot on every key so the wall tile shows the
-            # expression building up instead of a stale restored state
             self._computer("key", text=k)
             self._move(200 + int(time.time() * 10) % 800, 500)
-            time.sleep(0.25)
+            self.lane.wait(0.25)
         self._computer("key", text="Return")
-        time.sleep(0.5)
+        self.lane.wait(0.5)
         self._computer("screenshot")
         self.say_view(t("calc_done", expr=expr))
 
     def _task_browse(self, payload):
         url = payload.get("url") or "https://example.com"
         self.say_view(t("browse_start", url=url))
-        self.client.call_tool("launch_app",
-                              {"display_id": self.display_id, "app": "Safari",
-                               "open": url})
-        time.sleep(3.0)
+        self.lane.wait()
+        self._launch("Safari", open=url)
+        self.lane.wait(3.0)
         self._move(640, 500)
         self._computer("scroll", coordinate=[640, 500],
                        scroll_direction="down", scroll_amount=5)
-        time.sleep(0.8)
+        self.lane.wait(0.8)
         self._computer("screenshot")
         self.say_view(t("browse_done"))
 
