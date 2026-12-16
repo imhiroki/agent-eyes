@@ -274,3 +274,27 @@ test('an acknowledgement preempting a result keeps the result available', async 
   runtime.showEvents([]);
   assert.deepEqual(spoken, ['Stopped', 'B. Done']);
 });
+
+test('own stop acknowledgement precedes results even if another worker pauses', async () => {
+  const {runtime} = await utterances(0);
+  const messages = [];
+  runtime.say = text => messages.push(text);
+  runtime.document.querySelector = () => ({replaceChildren() {}});
+  runtime.SLOTS = {a:{name:'A'}};
+  let finish, origin;
+  runtime.fetch = (path, {body}) => new Promise(resolve => {
+    const request = JSON.parse(body);
+    origin = [request.client, request.sequence];
+    finish = resolve;
+  });
+  const stop = runtime.command('stop all');
+  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:origin};
+  const events = [{id:1, kind:'result', slot:'a', text:'Done'}];
+  runtime.observeGeneration({...result, generation:2});
+  runtime.showEvents(events);
+  assert.deepEqual(messages, []);
+  finish({ok:true, json:async () => result});
+  await stop;
+  runtime.showEvents(events);
+  assert.deepEqual(messages, ['Stopped', 'A. Done']);
+});

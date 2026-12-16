@@ -61,6 +61,8 @@ class Wall:
         self.decision = threading.Event()
         self.lock = threading.RLock()
         self.session = self.generation = self.barrier = time.time_ns() // 1000
+        self.stop_origin = None
+        self.last_global_stop = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -70,7 +72,8 @@ class Wall:
 
     def clock(self):
         with self.lock:
-            return {"session": self.session, "generation": self.generation, "barrier": self.barrier}
+            return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
+                    "stop_origin": self.stop_origin}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -176,6 +179,9 @@ class Wall:
                 self.generation += 1
                 if len(slots) == 3:
                     self.barrier = self.generation
+                    self.stop_origin = turn
+                    if turn:
+                        self.last_global_stop[turn[0]] = max(turn[1], self.last_global_stop.get(turn[0], -1))
                 elif stale(slots[0]):
                     start = self.started_by.get(slots[0])
                     if not (turn and start and start[0] == turn[0] and start[1] < turn[1]
@@ -334,13 +340,16 @@ def stop_target(text):
         if not re.fullmatch(r"[abc]を一時停止しないで、?全部止めて[。!]?", phrase):
             return None
         return "all"
-    phrase = re.sub(r"\b(?:and|then)\b", ",", phrase)
+    phrase = re.sub(r"\b(?:and|then)\b", ";", phrase)
     phrase = re.sub(r"\bplease\b", "", phrase)
-    phrase = re.sub(r"(?<=stop)\s*[,、。.!?]+\s*(?=(?:agent\s*)?[abc]\b|all\b|everything\b)", " ", phrase)
     phrase = re.sub(r"\s+", "", phrase)
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
-    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=(?:agent)?[abc](?![a-z])|all|everything)", "", phrase)
-    phrase = re.sub(r"(^|[,、。.!?])((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
+    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])(?:stop(?:all|everything|(?:agent)?[abc])){2,}",
+                    lambda match: re.sub(r"(?<=[abcgl])(?=stop)", ";", match[0]), phrase)
+    phrase = re.sub(r"(stop|止めて|とめて|停止|ストップ)(?=(?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?(?:stop|止めて|とめて|停止|ストップ))", r"\1;", phrase)
     targets = set()
     implicit = False
     for clause in re.split(r"[,、。.!?;]", phrase):
@@ -398,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path.startswith("/?"):
             labels = dict(STRINGS["en"], **STRINGS.get(LANG, {}))
             page = HTML.replace("@labels", json.dumps(labels)).replace("@lang", LANG)
-            page = page.replace("@clock", json.dumps(WALL.clock()))
+            page = page.replace("@clock", json.dumps(dict(WALL.clock(), stop_origin=None)))
             page = page.replace("@gain", str(float(os.getenv("AGENT_EYES_GAIN_DB", "-9.9"))))
             for key, value in labels.items():
                 if isinstance(value, str):
@@ -493,11 +502,17 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/voice":
             with WALL.lock:
                 captured = data.get("generation")
-                if type(captured) is not int or not WALL.barrier <= captured <= WALL.generation:
-                    return self._json({"ok": False, **WALL.clock()})
-                before = WALL.generation
                 client, sequence_id = data.get("client"), data.get("sequence")
                 turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
+                if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
+                    return self._json({"ok": False, **WALL.clock()})
+                if turn and data.get("manual") is True and stop_target(data["text"]) == "all":
+                    if sequence_id <= WALL.last_global_stop.get(client, -1):
+                        return self._json({"ok": False, **WALL.clock()})
+                    captured = WALL.generation
+                if captured < WALL.barrier:
+                    return self._json({"ok": False, **WALL.clock()})
+                before = WALL.generation
                 reply = WALL._route(data["text"], data.get("decision_id"), captured, data.get("acknowledged"), turn)
                 if turn:
                     for slot, start in WALL.started_at.items():

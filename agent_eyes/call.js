@@ -103,7 +103,7 @@ function observeGeneration(value) {
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
-    awaitingReply = null;
+    if (value.stop_origin?.[0] !== client || value.stop_origin[1] !== awaitingReply) awaitingReply = null;
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
@@ -125,9 +125,10 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     if (!payload.manual && decision !== activeDecision) payload.decision_id = null;
     const result = await post('/voice', JSON.stringify(payload));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
-    const current = turn === epoch || (result.stopped_all && caller === client && number === sequence);
     observeGeneration(result);
-    if (!current || result.generation < clock.generation) return;
+    const currentStop = result.stopped_all && caller === client && number === sequence &&
+      result.session === clock.session && result.barrier === clock.barrier;
+    if (!currentStop && (turn !== epoch || result.generation < clock.generation)) return;
     if (!result.ok) { reply.textContent = labels.failed; return; }
     if (result.stopped_all && turn !== epoch && !speaking) interrupt(true);
     reply.textContent = result.reply;

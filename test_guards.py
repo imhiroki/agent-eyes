@@ -264,3 +264,64 @@ class GuardTests(unittest.TestCase):
             request.rfile = io.BytesIO(data)
             Handler.do_POST(request)
             self.assertFalse(wall.workers["a"].lane.cancel.is_set())
+
+    def test_connected_and_repeated_commands(self):
+        from agent_eyes.server import is_stop
+        for phrase, expected in [
+            ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
+            ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
+            ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Stop A stop A stop all", "abc"), ("Stop A stop A stop A", "a"),
+            ("Stop agent A stop agent A stop all", "abc"),
+            ("Aを止めてAを止めて", "a"), ("Stop A stop all", "abc"),
+            ("Aを止めて全部止めて", "abc"), ("A stop, A stop", "a"),
+        ]:
+            with self.subTest(phrase=phrase):
+                wall = Wall()
+                self.assertTrue(is_stop(phrase))
+                wall.route_voice(phrase)
+                self.assertEqual([k for k,w in wall.workers.items() if w.lane.cancel.is_set()], list(expected))
+                self.assertEqual(wall.barrier > wall.session, expected == "abc")
+
+    def test_manual_stop_replay_and_stale_display(self):
+        import io
+        import json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        initial = wall.generation
+
+        def post(text, sequence, generation, manual=True):
+            data = json.dumps(dict(text=text, defer=True, manual=manual, client="panel",
+                                   sequence=sequence, generation=generation)).encode()
+            request = Mock(path="/voice", headers={"Content-Length":str(len(data))}, rfile=io.BytesIO(data))
+            Handler.do_POST(request)
+            return request._json.call_args.args[0]
+
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            self.assertFalse(post("status", 1, initial)["stopped_all"])
+            self.assertFalse(post("stop A", 2, initial)["stopped_all"])
+            wall.route_voice("stop all")
+            wall.run_task("a", "report")
+            result = post("stop all", 3, initial)
+            self.assertTrue(result["stopped_all"])
+            self.assertEqual(result["stop_origin"], ("panel", 3))
+            self.assertFalse(post("stop all", 3, initial)["ok"])
+            self.assertTrue(post("stop all", 4, initial)["ok"])
+            self.assertTrue(post("stop all", 6, wall.generation, manual=False)["ok"])
+            wall.run_task("b", "calc")
+            self.assertFalse(post("stop all", 5, initial)["ok"])
+            self.assertFalse(wall.workers["b"].lane.cancel.is_set())
+
+    def test_initial_html_omits_stop_source(self):
+        import io
+        import subprocess
+        from agent_eyes.server import Handler
+        wall = Wall()
+        wall.stop_origin = ("private-client", 1)
+        request = Mock(path="/", wfile=io.BytesIO())
+        with patch("agent_eyes.server.WALL", wall):
+            Handler.do_GET(request)
+        page = request.wfile.getvalue().decode()
+        self.assertNotIn("private-client", page)
+        subprocess.run(["node", "--check"], input=page.split("<script>")[1].split("</script>")[0],
+                       text=True, check=True)
