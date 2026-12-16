@@ -8,8 +8,26 @@ import os
 
 STRINGS = {
     "en": {
-        "busy": "Already running",
+        "clarify": "Which agent?",
+        "offline": "Offline demo",
+        "details": "Details",
+
+        "paused": "Paused",
+
+        "summary_error": "Local summary unavailable.",
         "window_error": "No new window on this display. Input cancelled.",
+        "decision": "Open Details on the offline demo page? Say yes or no.",
+        "waiting": "Waiting for approval",
+        "working": "Working",
+        "ready": "Ready",
+        "done": "Done",
+        "idle": "Idle",
+        "error": "Task failed",
+        "stopped": "Stopped",
+        "busy": "Already running",
+        "started": "Starting A and B",
+        "approved": "Opening the link",
+
         "display_ready": "My virtual display is ready. I never touch the user's screen.",
         "unsupported_task": "Unsupported task: {kind}",
         "report_start": "I'll write a report in TextEdit. First I click the centre of my screen to focus input.",
@@ -37,8 +55,26 @@ STRINGS = {
         "voice_event": "Voice instruction: {text} -> {reply}",
     },
     "ja": {
-        "busy": "すでに作業中です",
+        "clarify": "どの担当ですか？",
+        "offline": "オフラインデモ",
+        "details": "詳細",
+
+        "paused": "一時停止中",
+
+        "summary_error": "要約を取得できませんでした。",
         "window_error": "専用画面にウィンドウが開かなかったため、入力を中止しました。",
+        "decision": "オフラインのデモで詳細を開きますか？ はい、または、いいえで答えてください。",
+        "waiting": "判断待ち",
+        "working": "作業中",
+        "ready": "準備完了",
+        "done": "完了",
+        "idle": "待機中",
+        "error": "作業に失敗しました",
+        "stopped": "停止しました",
+        "busy": "すでに作業中です",
+        "started": "AとBを開始します",
+        "approved": "リンクを開きます",
+
         "display_ready": "自分の仮想画面を用意しました。ユーザーの画面には触れません",
         "unsupported_task": "未対応のタスクです: {kind}",
         "report_start": "テキストエディットで報告書を書きます。まず画面中央を押して入力先を合わせます",
@@ -67,7 +103,7 @@ STRINGS = {
     },
 }
 
-LANG = os.environ.get("AGENT_EYES_LANG", "en")
+LANG = os.getenv("AGENT_EYES_LANG", "en")
 
 
 def t(key, **kw):
