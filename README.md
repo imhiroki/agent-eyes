@@ -29,7 +29,7 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
    - On first run, grant **Screen Recording** and **Accessibility** in Agent Screen's settings screen (macOS only lets the user grant these in person).
 2. Start the Chromium used by the browser form
    ```sh
-   docker run -d --name agent-eyes-chrome -p 127.0.0.1:9224:9222 zenika/alpine-chrome \
+   docker run -d --name agent-eyes-chrome -p 127.0.0.1:9223:9222 zenika/alpine-chrome \
      --remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 --no-sandbox --disable-gpu about:blank
    ```
 3. Start the workspace

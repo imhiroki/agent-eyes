@@ -9,6 +9,7 @@ Design rules (from the project brief):
   dedicated synthetic pointer (per-agent colour + name) over the tile.
 """
 import base64
+import json
 import threading
 import time
 
@@ -28,6 +29,7 @@ class Worker:
         self.emit = emit  # emit(slot, kind, text)
         self.driver_factory = driver_factory or (lambda: McpClient([AGENT_SCREEN_BIN, "mcp"]))
         self.client = None
+        self.window_id = None
         self.display_id = None
         self.status = "idle"
         self.screenshot_png = None  # bytes
@@ -72,6 +74,9 @@ class Worker:
     def _computer(self, action, **kw):
         if action != "screenshot":
             self.lane.wait()
+            self._check_window()
+            if self.lane.cancel.is_set():
+                self.lane.wait()
         args = {"display_id": self.display_id, "action": action}
         args.update(kw)
         text, image = self.client.call_tool("computer", args)
@@ -119,10 +124,37 @@ class Worker:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])
 
-    def _launch(self, app, **options):
-        result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
-        if "no_new_window" in result:
+    def _check_window(self, launching=False):
+        result, _ = self.client.call_tool("list_windows", {"display_id": self.display_id})
+        try:
+            windows = json.loads(result)["windows"]
+            if not isinstance(windows, list):
+                raise McpError(t("window_error"))
+            ids = [entry["windowId"] for entry in windows]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if not ids:
+            self.window_id = None
+            if launching:
+                return False
+        if not self.window_id or ids != [self.window_id]:
             raise McpError(t("window_error"))
+
+        return True
+
+    def _launch(self, app, **options):
+        if self.window_id and self._check_window(launching=True):
+            return
+        result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
+        try:
+            reply = json.loads(result)
+            window_id = reply["window"]["windowId"]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if type(window_id) is not int or window_id <= 0 or reply.get("reason"):
+            raise McpError(t("window_error"))
+
+        self.window_id = window_id
 
     def _task_report(self, payload):
         lines = payload.get("lines") or t("report_default_lines")
