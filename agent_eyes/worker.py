@@ -29,6 +29,7 @@ class Worker:
         self.emit = emit  # emit(slot, kind, text)
         self.driver_factory = driver_factory or (lambda: McpClient([AGENT_SCREEN_BIN, "mcp"]))
         self.client = None
+        self.window_id = None
         self.display_id = None
         self.status = "idle"
         self.screenshot_png = None  # bytes
@@ -72,7 +73,13 @@ class Worker:
 
     def _computer(self, action, **kw):
         if action != "screenshot":
-            self.lane.wait()
+            while True:
+                self.lane.wait()
+                revision = self.lane.revision
+                self._check_window()
+                self.lane.wait()
+                if revision == self.lane.revision:
+                    break
         args = {"display_id": self.display_id, "action": action}
         args.update(kw)
         text, image = self.client.call_tool("computer", args)
@@ -120,7 +127,30 @@ class Worker:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])
 
+    def _check_window(self, launching=False):
+        result, _ = self.client.call_tool("list_windows", {"display_id": self.display_id})
+        try:
+            windows = json.loads(result)["windows"]
+            if not isinstance(windows, list):
+                raise McpError(t("window_error"))
+            ids = [entry["windowId"] for entry in windows]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if not ids:
+            self.window_id = None
+            if launching:
+                return False
+        if not self.window_id or ids != [self.window_id]:
+            raise McpError(t("window_error"))
+
+        return True
+
     def _launch(self, app, **options):
+        if self.window_id and self._check_window(launching=True):
+            if app != self.window_app or options:
+                raise McpError(t("window_error"))
+            return
+        self.lane.wait()
         result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
         try:
             reply = json.loads(result)
@@ -129,6 +159,9 @@ class Worker:
             raise McpError(t("window_error")) from exc
         if type(window_id) is not int or window_id <= 0 or reply.get("reason"):
             raise McpError(t("window_error"))
+
+        self.window_app = app
+        self.window_id = window_id
 
     def _task_report(self, payload):
         lines = payload.get("lines") or t("report_default_lines")

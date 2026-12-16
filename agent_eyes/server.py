@@ -22,13 +22,14 @@ os.makedirs(WORK_DIR, exist_ok=True)
 EVENTS = []
 sequence = 0
 EVENTS_LOCK = threading.Lock()
+TRANSCRIPTIONS = threading.Semaphore(2)
 
 
-def emit(slot, kind, text):
+def emit(slot, kind, text, decision_id=None):
     global sequence
     with EVENTS_LOCK:
         sequence += 1
-        EVENTS.append({"id": sequence, "t": time.strftime("%H:%M:%S"), "slot": slot,
+        EVENTS.append({"id": sequence, "decision_id": decision_id, "t": time.strftime("%H:%M:%S"), "slot": slot,
                        "kind": kind, "text": text})
         del EVENTS[:-200]
 
@@ -57,28 +58,45 @@ class Wall:
         }
 
         self.decision = threading.Event()
+        self.lock = threading.RLock()
+        self.session = self.generation = self.barrier = time.time_ns() // 1000
+        self.stopped_at = dict.fromkeys(self.workers, self.session)
         self.decision_id = None
         self.workers["c"].confirm = self.confirm
 
+    def clock(self):
+        with self.lock:
+            return {"session": self.session, "generation": self.generation, "barrier": self.barrier}
+
     def confirm(self):
         worker = self.workers["c"]
-        self.decision.clear()
-        self.decision_id = secrets.token_hex(12)
-        worker.status = "waiting"
-        emit("c", "decision", t("decision"))
+        with self.lock:
+            self.decision = threading.Event()
+            self.decision_id = secrets.token_hex(12)
+            worker.status = "waiting"
+        emit("c", "decision", t("decision"), self.decision_id)
         while not self.decision.wait(.1):
             worker.lane.wait()
         worker.lane.wait()
         worker.status = "working"
 
     def run_task(self, slot, kind, payload=None):
+        with self.lock:
+            return self._start(slot, kind, payload)
+
+    def _start(self, slot, kind, payload):
         worker = self.workers[slot]
         if not worker.lane.busy.acquire(False):
             return False
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
-        threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
+        except RuntimeError:
+            worker.status = "error"
+            worker.lane.busy.release()
+            raise
         return True
 
     def _run(self, w, kind, payload):
@@ -100,37 +118,34 @@ class Wall:
             w.lane.busy.release()
 
     def route_voice(self, text, decision_id=None):
-        low = text.lower().replace(" ", "").strip(".。!?？、")
+        with self.lock:
+            return self._route(text, decision_id)
+
+    def _route(self, text, decision_id, captured=None):
+        if len(text) > 512:
+            return t("clarify")
+        def stale(slot):
+            return captured is not None and captured < self.stopped_at[slot]
+
+        text = text.strip().replace("！", "!").replace("？", "?")
+        low = text.lower().replace(" ", "").removeprefix("エージェント").strip(".。!?？、")
         for name, letter in (("エー", "a"), ("ビー", "b"), ("シー", "c")):
             if low.startswith(name):
                 low = letter + low[len(name):]
         low = re.sub(r"[,、。.!?？]", "", low)
+        low = re.sub(r"^please|please$", "", low)
         slots = list(self.workers)
-        # Whisper may insert punctuation between a verb and its negation.
-        normalized = re.sub(r"[,、。.!?？;\s]+(?=ほしくない|欲しくない|するな|しない|ないで)", "", text.lower())
-        normalized = re.sub(r"ないで(?=全部|全員|すべて|全体|全停止)", "ないで、", normalized)
-        normalized = re.sub(r"(don['’]t|do not|never)[,、。.!?？;]+", r"\1 ", normalized)
-        normalized = re.sub(r"[,、。.!?？;\s]+(?=しなく|なくて)", "", normalized)
-        clauses = re.split(r"[,、。.!?？;]|\b(?:and|but|then)\b", normalized)
-        negative = re.compile(r"ない|なくて|[るす]な|ずに|ぬよう|\b(?:not|never|don['’]t)\b")
-        for clause in clauses:
-            if negative.search(clause):
-                continue
-            if (re.fullmatch(r"(?:please\s+)?stop\s+(?:all|everything)(?:\s+please)?", clause.strip())
-                    or re.fullmatch(r"(?:全部|全員|すべて|全体|全)を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?",
-                                    re.sub(r"\s+", "", clause))):
-                for worker in self.workers.values():
-                    worker.lane.cancel.set()
-                return "A B C " + t("stopped")
-        if negative.search(text.lower()):
-            return t("clarify")
-        match = re.fullmatch(r"(?:stop|pause|resume|status|howis|agent)?(?:agent)?([abc])(?:doing|の方|の作業|を|だけ|は|の|止めて|とめて|停止|再開|一時停止|して|ください|進捗|状況|どこまで|stop|pause|resume)*", low)
+        if is_global_stop(text):
+            low = "stopall"
+        match = re.fullmatch(r"(?:stop|pause|resume|status|howis|agent)?(?:agent)?([abc])(?:doing|の方|の作業|を|だけ|は|の|ストップ|止めて|とめて|停止|再開|一時停止|して|ください|進捗|状況|どこまで|stop|pause|resume)*", low)
         if match:
             slots = [match[1]]
         if low in ("no", "reject", "いいえ", "却下", "yes", "approve", "はい", "承認"):
             if not decision_id or decision_id != self.decision_id or self.workers["c"].status != "waiting":
                 return t("clarify")
+            self.decision_id = None
             if low in ("yes", "approve", "はい", "承認"):
+                self.workers["c"].status = "paused" if self.workers["c"].lane.paused.is_set() else "working"
                 self.decision.set()
                 return t("approved")
             low, slots = "stopc", ["c"]
@@ -140,14 +155,25 @@ class Wall:
             if not match and not re.fullmatch(r"(?:全員|全部|全体|全|すべて)?(?:を)?(?:stop|pause|resume|止めて|停止|ストップ|とめて|再開)(?:all|everything|して|ください)*", control):
                 return t("clarify")
             if any(word in control for word in ("stop", "止め", "停止", "ストップ", "とめて")):
+                self.generation += 1
+                if len(slots) == 3:
+                    self.barrier = self.generation
+                elif stale(slots[0]):
+                    return t("clarify")
                 for slot in slots:
+                    self.stopped_at[slot] = self.generation
                     self.workers[slot].lane.cancel.set()
+                if "c" in slots:
+                    self.decision_id = None
                 return " ".join(slots).upper() + " " + t("stopped")
         for verb, key in (("pause", "paused"), ("一時停止", "paused"),
                           ("resume", "working"), ("再開", "working")):
             if verb in low:
                 for slot in slots:
+                    if stale(slot):
+                        continue
                     worker = self.workers[slot]
+                    worker.lane.revision += 1
                     if worker.status == "waiting":
                         if key == "paused":
                             worker.lane.paused.set()
@@ -159,24 +185,29 @@ class Wall:
                         else:
                             worker.lane.paused.clear()
                         worker.status = key
-                return ". ".join(slot.upper() + " " + t(self.workers[slot].status) for slot in slots)
+                return ". ".join(slot.upper() + " " + t("paused" if self.workers[slot].lane.paused.is_set() else self.workers[slot].status) for slot in slots)
         if any(word in low for word in ("status", "progress", "whereareyou", "howis", "進捗", "どこまで", "状況")):
             with EVENTS_LOCK:
                 latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view"}
             return ". ".join(slot.upper() + " " + (latest.get(slot, t("working"))
                              if self.workers[slot].status == "working"
                              else t(self.workers[slot].status)) for slot in slots)
+        low = re.sub(r"^(?:startthe|runthe|run)|(?:を開始して|を始めて|を開始|をお願い|してください|して|を実行)$", "", low)
         if low in ("approvaldemo", "承認デモ", "承認デモ開始"):
+            if stale("c"):
+                return t("clarify")
             return t("voice_reply_browse") if self.run_task("c", "browse") else t("busy")
         if low in ("demo", "startdemo", "デモ開始", "デモを開始", "デモ"):
+            if any(stale(key) or self.workers[key].lane.busy.locked() for key in "ab"):
+                return t("busy")
             results = [self.run_task("a", "report"), self.run_task("b", "calc")]
             return t("started" if all(results) else "busy")
         for slot, kind, words in [
-            ("b", "calc", ("計算", "calc", "compute")),
-            ("c", "browse", ("ブラウザ", "ページ", "サイト", "browser", "page", "site")),
-            ("a", "report", ("報告", "レポート", "書いて", "report", "write")),
+            ("b", "calc", ("計算", "calc", "calculate", "compute")),
+            ("c", "browse", ("ブラウザ", "ページ", "サイト", "browser", "openthebrowser", "page", "site")),
+            ("a", "report", ("報告", "レポート", "書いて", "report", "writeareport", "write")),
         ]:
-            if any(word in low for word in words):
+            if low in words and not stale(slot):
                 return t("voice_reply_" + kind) if self.run_task(slot, kind) else t("busy")
         return t("voice_reply_fallback")
 
@@ -228,6 +259,7 @@ HTML = r"""<!doctype html>
 <script>
 const labels = @labels;
 const gainDb = @gain;
+window.initialClock = @clock;
 const SLOTS = {a:{name:'Claude-A',color:'#ff7847'},b:{name:'Codex-B',color:'#47c2ff'},c:{name:'Browser-C',color:'#7dff8a'}};
 const grid = document.getElementById('grid');
 for (const [slot, info] of Object.entries(SLOTS)) {
@@ -241,6 +273,8 @@ for (const [slot, info] of Object.entries(SLOTS)) {
 @script
 async function refresh(){
   const s = await (await fetch('/status')).json();
+  if (s.generation < clock.generation) return;
+  observeGeneration(s);
   activeDecision = s.decision_id;
   document.querySelector('#decision').hidden = !activeDecision;
   for (const [slot,w] of Object.entries(s.workers)){
@@ -255,13 +289,31 @@ async function poll() {
   try {
     await refresh();
   } catch {
-    reply.textContent = labels.failed;
+    reply.textContent = labels.disconnected;
   } finally {
     setTimeout(poll, 1200);
   }
 }
 poll();
 </script></body></html>"""
+
+
+def is_global_stop(text):
+    compact = re.sub(r"[、,。.!！?？\s]", "", text.lower())
+    return bool(re.fullmatch(
+        r"(?:(?:pause|stop)[abc]and|status)?(?:please)?(?:stop(?:all(?:agents)?|everything)(?:please){0,2})+(?:andpause[abc])?"
+        r"|(?:[abc]を一時停止しないで)?(?:(?:全部|全員|すべて|全体|全)を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?)+",
+        compact) or re.fullmatch(r"don['’]t!\s*stop all[!.]?", text.lower()))
+
+
+def is_stop(text):
+    if is_global_stop(text):
+        return True
+    compact = re.sub(r"[、,。.!！?？\s]", "", text.lower())
+    return bool(re.fullmatch(
+        r"(?:please)?stop(?:(?:agent)?[abc]|all|everything)?(?:please)?"
+        r"|(?:(?:エージェント)?[abc]|全部|全員|全体|全|すべて)?(?:の方)?(?:だけ)?を?"
+        r"(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?", compact))
 
 
 def valid_task(data):
@@ -287,6 +339,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path.startswith("/?"):
             labels = dict(STRINGS["en"], **STRINGS.get(LANG, {}))
             page = HTML.replace("@labels", json.dumps(labels)).replace("@lang", LANG)
+            page = page.replace("@clock", json.dumps(WALL.clock()))
             page = page.replace("@gain", str(float(os.getenv("AGENT_EYES_GAIN_DB", "-9.9"))))
             for key, value in labels.items():
                 if isinstance(value, str):
@@ -329,10 +382,10 @@ class Handler(BaseHTTPRequestHandler):
                 evs = list(EVENTS)
             for slot, w in WALL.workers.items():
                 last = [e["text"] for e in evs if e["slot"] == slot]
-                workers[slot] = {"status": w.status, "pointer": w.pointer,
+                workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
                                  "last_view": last[-1] if last else ""}
-            decision_id = WALL.decision_id if workers["c"]["status"] == "waiting" else None
-            self._json({"workers": workers, "events": evs, "decision_id": decision_id})
+            decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
+            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **WALL.clock()})
         elif self.path == "/events":
             with EVENTS_LOCK:
                 self._json({"events": list(EVENTS)})
@@ -349,19 +402,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(413)
         if self.path == "/listen":
             try:
-                text = recognize(self.rfile.read(n))
+                audio = self.rfile.read(n)
+                with TRANSCRIPTIONS:
+                    text = recognize(audio)
             except (OSError, subprocess.SubprocessError):
                 return self._json({"ok": False}, 503)
-            return self._json({"text": text})
-        data = json.loads(self.rfile.read(n) or b"{}")
+            urgent = is_stop(text)
+            return self._json({"text": text, "urgent": urgent})
+        try:
+            data = json.loads(self.rfile.read(n))
+        except (ValueError, RecursionError):
+            return self.send_error(400)
+        if not isinstance(data, dict) or (self.path in ("/voice", "/say") and
+                                          not isinstance(data.get("text"), str)):
+            return self.send_error(400)
         if self.path == "/task":
             if not valid_task(data):
                 return self.send_error(400)
-            self._json({"ok": WALL.run_task(data["slot"], data["kind"])})
+            ok = WALL.run_task(data["slot"], data["kind"])
+            self._json({"ok": ok}, 200 if ok else 409)
         elif self.path == "/voice":
-            reply = WALL.route_voice(data.get("text", ""), data.get("decision_id"))
+            with WALL.lock:
+                captured = data.get("generation", WALL.generation)
+                if type(captured) is not int or not WALL.barrier <= captured <= WALL.generation:
+                    return self._json({"ok": False, **WALL.clock()})
+                reply = WALL._route(data["text"], data.get("decision_id"), captured)
+                clock = WALL.clock()
             if data.get("defer"):
-                return self._json({"ok": True, "reply": reply})
+                return self._json({"ok": True, "reply": reply, **clock})
             wav = speak(reply)
             audio = f"/sayfile/{os.path.basename(wav)}" if wav else None
             self._json({"ok": True, "reply": reply, "audio": audio})

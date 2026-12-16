@@ -44,7 +44,7 @@ class Demo(unittest.TestCase):
         self.wall.route_voice("はい。", "current")
         self.assertTrue(self.wall.decision.is_set())
         self.wall.route_voice("いいえ", "current")
-        self.assertTrue(c.lane.cancel.is_set())
+        self.assertFalse(c.lane.cancel.is_set())
         self.assertFalse(self.wall.workers["a"].lane.cancel.is_set())
 
     def test_window(self):
@@ -67,7 +67,7 @@ class Demo(unittest.TestCase):
         self.assertFalse(b.lane.paused.is_set())
 
     def test_targeted_stop(self):
-        for phrase in ("A、止めて", "stop agent A", "Aを止めて"):
+        for phrase in ("Stop A please", "エージェントAを止めて", "A、止めて", "stop agent A", "Aを止めて"):
             wall = Wall()
             wall.route_voice(phrase)
             self.assertEqual([w.lane.cancel.is_set() for w in wall.workers.values()],
@@ -93,7 +93,7 @@ class Demo(unittest.TestCase):
             worker.client.call.side_effect = respond
             worker.screenshot = Mock()
             waiting = threading.Event()
-            emit.side_effect = lambda slot, kind, text: waiting.set() if kind == "decision" else None
+            emit.side_effect = lambda slot, kind, text, *args: waiting.set() if kind == "decision" else None
             wall.route_voice("approval demo")
             self.assertTrue(waiting.wait(1))
             def presses():
@@ -147,10 +147,18 @@ class Demo(unittest.TestCase):
 
     def test_negated_actions(self):
         self.wall.run_task = Mock()
-        for text in ("全部停止、しなくていい", "Don't, stop all.", "No demo, please.", "デモはやめて"):
+        for text in ("No report", "計算はやめて", "全部停止、しなくていい", "Don't, stop all.", "No demo, please.", "デモはやめて"):
             self.wall.route_voice(text)
         self.wall.run_task.assert_not_called()
         self.assertFalse(any(w.lane.cancel.is_set() for w in self.wall.workers.values()))
+
+    def test_global_stop_generation(self):
+        for text in ("全停止！", "please stop", "stop please", "Don't! Stop all!"):
+            wall = Wall()
+            before = wall.generation
+            wall.route_voice(text)
+            self.assertEqual(wall.generation, before + 1, text)
+            self.assertTrue(all(w.lane.cancel.is_set() for w in wall.workers.values()))
 
     def test_window_ownership(self):
         worker = self.wall.workers["a"]

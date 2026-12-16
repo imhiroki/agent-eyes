@@ -1,5 +1,9 @@
 # agent-eyes
 
+[英語原文（0fc79f2）](https://github.com/imhiroki/agent-eyes/blob/0fc79f2/README.md) の抜粋訳です。制約は英語原文をご確認ください。
+
+AとBにはmacOS 15以降のApple Silicon搭載MacとAgent Screenが必要です。仮想画面では同じユーザーアカウントを使います。Cには専用のChromiumを使います。
+
 [英語版](../../../README.md) · [デモ要件](REQUIREMENTS.md) · [構想](concept.md)
 
 通話を始めて「デモ開始」と話すと、Aが報告書を書き、Bが計算します。「今どこまで？」「Aだけ止めて」「全部止めて」と話しかけてください。各タイルでは決められた手順を実行します。

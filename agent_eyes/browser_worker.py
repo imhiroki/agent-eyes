@@ -91,13 +91,14 @@ class BrowserWorker:
         self._move_cursor(x, y)
         while True:
             self.lane.wait()
+            revision = self.lane.revision
             valid = self.client.call("Runtime.evaluate", {
                 "expression": f"window.approvedTarget === document.elementFromPoint({x},{y}) && "
                               "window.approvedTarget.outerHTML === window.approvedMarkup && "
                               "location.href === window.approvedPage", "returnByValue": True})
             if not valid["result"]["value"]:
                 raise CdpError("Approval target changed")
-            if not self.lane.paused.is_set():
+            if revision == self.lane.revision and not self.lane.paused.is_set():
                 if self.lane.cancel.is_set():
                     raise Cancelled()
                 break
@@ -143,13 +144,19 @@ class BrowserWorker:
             self.confirm()
             self._click(target["x"], target["y"])
             self.screenshot()
+            self.lane.wait()
             if os.getenv("AGENT_EYES_LLM"):
                 from .reader import summarize
                 page = self.client.call("Runtime.evaluate", {
                     "expression": "document.body.innerText.slice(0,4000)", "returnByValue": True})
-                summary = asyncio.run(summarize(page["result"]["value"], LANG))
                 self.lane.wait()
-                self.emit(self.slot, "summary", summary)
+                try:
+                    summary = asyncio.run(summarize(page["result"]["value"], LANG))
+                except Exception:
+                    self.emit(self.slot, "error", t("summary_error"))
+                else:
+                    self.lane.wait()
+                    self.emit(self.slot, "summary", summary)
             self.status = "done"
             self.emit(self.slot, "view", t("browser_done"))
         except CdpError as e:

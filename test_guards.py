@@ -1,0 +1,151 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from agent_eyes.cdp import CdpClient, CdpError
+from agent_eyes.server import Wall
+from agent_eyes.worker import McpError
+
+
+class GuardTests(unittest.TestCase):
+    def test_recheck_after_pause_and_resume_during_validation(self):
+        wall = Wall()
+        worker = wall.workers["c"]
+        worker.client, worker._move_cursor = Mock(), Mock()
+        checked = []
+
+        def evaluate(method, params):
+            self.assertEqual(method, "Runtime.evaluate")
+            if not checked:
+                wall.route_voice("pause C")
+                wall.route_voice("resume C")
+            checked.append(method)
+            return {"result": {"value": len(checked) == 1}}
+
+        worker.status, worker.client.call.side_effect = "working", evaluate
+        with self.assertRaises(CdpError):
+            worker._click(5, 5)
+        self.assertEqual(len(checked), 2)
+
+    def test_replaced_window_gets_no_input(self):
+        worker = Wall().workers["a"]
+        worker.window_id, worker.client = 1, Mock()
+        worker.client.call_tool.return_value = ('{"windows":[{"windowId":2}]}', None)
+        with self.assertRaises(McpError):
+            worker._computer("key", text="Return")
+        worker.client.call_tool.assert_called_once_with("list_windows", {"display_id": None})
+
+    @patch("agent_eyes.cdp._Ws", side_effect=OSError)
+    @patch("agent_eyes.cdp.urllib.request.urlopen")
+    def test_failed_handshake_closes_only_new_tab(self, urlopen, socket):
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b'{"id":"demo","webSocketDebuggerUrl":"ws://localhost/demo"}')
+        with self.assertRaises(OSError):
+            CdpClient("http://localhost:9224")
+        urlopen.assert_called_with("http://localhost:9224/json/close/demo", timeout=3)
+
+    def test_stop_does_not_discard_another_workers_approval(self):
+        from agent_eyes.server import is_stop
+        wall = Wall()
+        c = wall.workers["c"]
+        wall.decision_id = "request"
+        c.status = "waiting"
+        before = wall.generation
+        wall.route_voice("stop A")
+        with patch.object(wall, "run_task") as start:
+            wall._route("report", None, before)
+            start.assert_not_called()
+        wall._route("yes", "request", before)
+        self.assertTrue(wall.decision.is_set())
+        self.assertFalse(any(map(is_stop, ("Bを一時停止", "全部止めないで"))))
+        self.assertTrue(is_stop("stop A"))
+        for phrase in ("Please stop all! Please stop all!", "Stop all, please. Stop all, please.", "全停止！", "Stop all! Stop all!", "全部止めて。全部止めて。"):
+            wall = Wall()
+            self.assertTrue(is_stop(phrase))
+            wall.route_voice(phrase)
+            self.assertGreater(wall.barrier, wall.session)
+            self.assertTrue(all(w.lane.cancel.is_set() for w in wall.workers.values()))
+
+    def test_cancel_during_window_check_prevents_launch(self):
+        from agent_eyes.call import Cancelled
+        worker = Wall().workers["a"]
+        worker.window_id, worker.client = 5, Mock()
+
+        def closed(*args):
+            worker.lane.cancel.set()
+            return '{"windows":[]}', None
+
+        worker.client.call_tool.side_effect = closed
+        with self.assertRaises(Cancelled):
+            worker._launch("TextEdit")
+        self.assertEqual(worker.client.call_tool.call_count, 1)
+
+    def test_voice_rejects_before_stop_generation(self):
+        import io, json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        handler = Mock()
+        body = json.dumps({"text": "report", "defer": True, "generation": wall.generation}).encode()
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.path, handler.rfile = "/voice", io.BytesIO(body)
+        wall.route_voice("stop all")
+        with patch("agent_eyes.server.WALL", wall), patch.object(wall, "run_task") as start:
+            Handler.do_POST(handler)
+            start.assert_not_called()
+        handler._json.assert_called_once_with({"ok": False, **wall.clock()})
+
+    def test_task_mapping(self):
+        wall = Wall()
+        with patch.object(wall, "run_task") as start:
+            for text, slot, kind in (("report", "a", "report"), ("calc", "b", "calc"),
+                                     ("browser", "c", "browse")):
+                wall.route_voice(text)
+                start.assert_called_once_with(slot, kind)
+                start.reset_mock()
+            wall.route_voice("デモ開始")
+            self.assertEqual([args.args for args in start.call_args_list],
+                             [("a", "report"), ("b", "calc")])
+
+            start.reset_mock()
+            with wall.workers["b"].lane.busy:
+                wall.route_voice("demo")
+                start.assert_not_called()
+
+    def test_target_identity_expression(self):
+        import subprocess
+        worker = Wall().workers["c"]
+        worker.client, worker._move_cursor = Mock(), Mock()
+        worker.client.call.return_value = {"result": {"value": False}}
+        with self.assertRaises(CdpError):
+            worker._click(5, 5)
+        expression = worker.client.call.call_args.args[1]["expression"]
+        subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const vm = require('node:vm');
+            const check = new vm.Script(process.argv[1]);
+            for (const change of ['none', 'replace', 'edit', 'navigate']) {
+              const item = {outerHTML: 'summary'};
+              const scope = {
+                window: {approvedTarget:item, approvedMarkup:item.outerHTML, approvedPage:'demo'},
+                document: {elementFromPoint: () => change === 'replace' ? {...item} : item},
+                location: {href:change === 'navigate' ? 'other' : 'demo'}
+              };
+              if (change === 'edit') item.outerHTML = 'changed';
+              assert.equal(check.runInNewContext(scope), change === 'none');
+            }
+        """, expression], check=True)
+
+    def test_stop_scope_and_stale_resume(self):
+        from agent_eyes.server import is_stop
+        wall = Wall()
+        before = wall.generation
+        for text in ("stop all but B", "stop all, except A", "全部止めて、ほしくありません",
+                     "Do not, please, stop all.", "stop all but do not stop A"):
+            wall.route_voice(text)
+            self.assertEqual(wall.generation, before)
+        self.assertTrue(is_stop("pause B and stop all"))
+        wall.route_voice("stop A")
+        worker = wall.workers["a"]
+        worker.status = "paused"
+        worker.lane.paused.set()
+        wall._route("resume A", None, before)
+        self.assertTrue(worker.lane.paused.is_set())

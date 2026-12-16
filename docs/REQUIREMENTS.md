@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Final for prototype (v1.0). Provisional decisions are marked in §12 and can be replaced without reopening the rest of this document. |
+| Status | Target specification for v1.0. The current demo runs scripted tasks and checks approval on an offline page. See README for available features. Provisional decisions are marked in §12 and can be replaced without reopening the rest of this document. |
 | Date | 2026-12-16 |
 | Repository | `imhiroki/agent-eyes` (public, MIT) |
 | Scope of this file | Product and engineering requirements. It is written to be publishable. Machine-specific details (hostnames, ports of private services, voice assets, LaunchAgent names) live in a separate internal profile that is never committed to the public repository. |
@@ -102,7 +102,7 @@ These apply to every requirement below. A change that violates one needs a decis
 | --- | --- | --- | --- |
 | Desktop driver: virtual display + background input | **Agent Screen** (MIT) | **cua-driver** from `trycua/cua` (MIT) | Both rely on private macOS APIs (SkyLight family, `CGVirtualDisplay`). Both are reached only through MCP, behind the desktop driver adapter. Installed by the user; never redistributed. |
 | Browser lane brain + automation | **browser-use** (MIT), used as a library, version pinned | **Stagehand** (MIT) | Runs against a local, dedicated Chromium with the user's own LLM keys. |
-| Desktop lane brain | Claude Code CLI, headless | Codex CLI, headless | Connect to the agent-eyes MCP server only (§6.5). |
+| Desktop lane brain | Claude Code CLI, headless | Codex CLI, headless | Connect to the agent-eyes MCP server only (§6.7). |
 | Speech in | **whisper.cpp** (MIT), local | Browser Web Speech API (text fallback only) | |
 | Speech out | **Irodori TTS** via a user-run local HTTP server | OS speech synthesis; silent mode | agent-eyes does not bundle Irodori or any voice asset. |
 | Reference only | Freefall (MIT) | — | Ideas only: model-agnostic design, background-mode thinking, safety gate, double-Esc stop. Not a base: it assumes one real screen. |
@@ -144,6 +144,8 @@ agent-eyes/
 
 Each adapter is a Python protocol with at least two implementations or one implementation plus a fake. A shared **contract test suite** runs against every implementation (AC-P3.2).
 
+AC-P3.2: Run identical success, invalid-input, cancellation and disconnect fixtures on each implementation and fake of a protocol. Require matching results or typed errors, no leaked resources and no input after cancellation.
+
 ### 5.1 DesktopDriver
 
 ```
@@ -152,9 +154,12 @@ create_workspace(spec: {width, height, scale}) -> WorkspaceId
 launch_app(ws, app_name) -> None
 frame(ws) -> Frame            # PNG/JPEG bytes + pixel size + timestamp
 input(ws, action) -> None     # move | click | double_click | drag | scroll | type | key; pixel coords in frame space
-state(ws) -> {alive: bool, display_id, apps: [..]}
+inspect(ws, point) -> {app, role, label, window_id}
+state(ws) -> {workspace_id, alive: bool, display_id, apps: [..], owned_window_ids, process_ids, profile_path}
 destroy(ws) -> None
 ```
+
+Both lanes expose state(ws) with a unique workspace ID. Browser workspaces report processes and profile path. Desktop workspaces report display and window IDs. Inapplicable fields are null.
 
 Implementations: `agent_screen` (MCP stdio), `cua_driver` (MCP). Selection by config key `desktop.driver`. Switching MUST NOT require code changes outside `adapters/desktop/`.
 
@@ -163,7 +168,8 @@ Implementations: `agent_screen` (MCP stdio), `cua_driver` (MCP). Selection by co
 ```
 start(agent: {id, task, locale, model, workspace, tools_endpoint, limits}) -> None
 events() -> stream of {viewpoint | action_intent | usage | result | error}
-pause() / resume() / stop(deadline_ms) -> None
+answer(decision_id, action, instruction) -> None
+pause() / resume(intervention_note) / stop(deadline_ms) -> None
 ```
 
 Implementations: `claude_code` and `codex_cli` (desktop lane), `browser_use` (browser lane, model provider per agent), `scripted` (deterministic, for tests and CI). Every implementation MUST emit a viewpoint before each action and MUST report token usage when the runtime exposes it.
@@ -188,7 +194,7 @@ Playback is owned by agent-eyes, not by the TTS server, so that barge-in can cut
 ### 5.5 Gate policy
 
 ```
-classify(action_or_request) -> {allow | hold(reason_key, params)}
+classify(action_or_request) -> {allow | hold(reason_key, params) | deny(reason_key)}
 ```
 
 Policy rules live in config (§6.7) and are versioned with the repository.
@@ -207,8 +213,8 @@ IDs FR-1 to FR-7 keep their meaning from the draft. FR-5 is now the core require
 
 | AC | Check |
 | --- | --- |
-| AC-1.1 | Start two agents. Each tile shows a different screen; `state()` reports different workspace ids; Chromium processes have different `--user-data-dir`. |
-| AC-1.2 | After a browser-lane run, the user's default Chrome profile directory has no modified files (compare mtimes before and after). |
+| AC-1.1 | Always verify distinct IDs, screens and profiles for two browser workspaces. When a desktop driver is available, also verify distinct IDs and screens for a desktop and browser pair. |
+| AC-1.2 | Trace the workspace browser and its descendants. Verify a distinct profile path and zero writes by these processes to the user profile. |
 | AC-1.3 | With the desktop driver failing to start, the browser lane still runs and the failed tile shows a localized error. |
 
 ### 6.2 FR-2 Synthetic pointer
@@ -226,7 +232,7 @@ IDs FR-1 to FR-7 keep their meaning from the draft. FR-5 is now the core require
 ### 6.3 FR-3 Parallel execution and lifecycle
 
 - FR-3.1 At least two agents MUST run at the same time with different tasks and different models.
-- FR-3.2 Agent states: `idle`, `running`, `awaiting_decision`, `paused`, `manual`, `completed`, `failed`, `stopped`. Every transition MUST be emitted on the event bus with a message key.
+- FR-3.2 Agent states: `idle`, `running`, `awaiting_decision`, `paused`, `manual`, `completed`, `failed`, `stopped`. Allow idle → running, running ↔ awaiting_decision, running ↔ manual, running → completed and awaiting_decision ↔ manual. Pausing running or awaiting_decision saves that state for resume. Any active state can fail or stop. Terminal states require a new task via idle. Every transition MUST be emitted on the event bus with a message key.
 - FR-3.3 Per agent: start, pause, resume, stop. Global: stop all. All are available by voice, Wall button and keyboard shortcut.
 - FR-3.4 Model and lane are set per agent in config or by voice at task start ("ask B with GPT to …"). Defaults come from config.
 
@@ -241,7 +247,7 @@ IDs FR-1 to FR-7 keep their meaning from the draft. FR-5 is now the core require
 - FR-4.2 Click a tile to enlarge it; other tiles drop to a lower frame rate (NFR-3).
 - FR-4.3 Manual takeover: on an enlarged tile, "Take over" pauses the brain (`manual`) and forwards the user's clicks and keys on the tile to the workspace through the driver. "Hand back" resumes the brain with a note that the user intervened. Takeover input goes to the workspace only, never to the user's desktop.
 - FR-4.4 A text box and a call control (start/end call, mute, push-to-talk) are always visible.
-- FR-4.5 The Wall server MUST bind to `127.0.0.1` by default. Any other bind address requires an explicit config flag and an access token.
+- FR-4.5 The Wall server MUST bind to `127.0.0.1` by default. Authenticate operators even on loopback. Other addresses also require explicit configuration.
 
 | AC | Check |
 | --- | --- |
@@ -263,7 +269,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 - FR-5.4 Give a task: free speech becomes the task for a named agent or the next idle one, with optional lane/model hints.
 - FR-5.5 Ask for progress: "where are you", "how is A doing". The answer is built from agent state and latest viewpoints, not from a model call, and covers each named agent (or all agents) in one or two sentences each.
 - FR-5.6 Stop: "stop A", "stop everything", "pause B", "resume B". These go through a fast path with a phrase grammar per locale (no model call).
-- FR-5.7 Answer a decision: "approve", "reject", "do X instead", "let me do it" (manual takeover).
+- FR-5.7 Accept a spoken answer only when the last fully spoken decision ID still matches the pending ID at speech onset and execution. Repeat interrupted or replaced prompts before accepting answers. Require an explicit agent and unique pending ID when multiple cards exist. Reject expired and duplicate answers. Answer a decision: "approve", "reject", "do X instead", "let me do it" (manual takeover).
 
 **What the system says (all spoken)**
 
@@ -275,7 +281,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 
 - FR-5.11 Barge-in: if the user starts speaking while agent-eyes is speaking, playback MUST stop and the utterance is processed.
 - FR-5.12 Outgoing speech is queued by priority: stop acknowledgements > decision requests > failures > completions > progress. Proactive messages wait until the user has been silent for at least 700 ms (configurable) and never interrupt the user.
-- FR-5.13 Speech text comes from the message catalog (templates with parameters) or from agent output trimmed to a length limit (default 200 characters per message). Raw tool arguments, URLs longer than 40 characters and code are never read aloud; they are replaced by a short description and shown on the Wall.
+- FR-5.13 Speech text comes from the message catalog (templates with parameters) or from agent output trimmed to a length limit (default 200 characters per message). Raw tool arguments, URLs longer than 40 characters and code are never read aloud; only a redacted description appears on the Wall.
 
 **Voices and fallbacks**
 
@@ -296,7 +302,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 ### 6.6 FR-6 Viewpoint stream
 
 - FR-6.1 Each agent emits viewpoints of one or two sentences in the session locale. Desktop lane: the agent-eyes MCP tools require a `reason` argument (max 140 characters), which becomes the viewpoint. Browser lane: the viewpoint is derived from browser-use's per-step `next_goal`, trimmed to the same limit.
-- FR-6.2 Raw tool arguments and long reasoning are not shown; they are kept in the run log.
+- FR-6.2 Keep only allowlisted metadata and redacted summaries in logs. Never persist raw tool arguments, credentials, user input or sensitive URLs.
 - FR-6.3 The stream has an all-agents view and a per-agent filter.
 
 | AC | Check |
@@ -306,17 +312,17 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 ### 6.7 FR-7 Decision gate
 
 - FR-7.1 The gate MUST pause the agent before:
-  - external send: any non-GET HTTP request from a workspace browser to an origin not on the allowlist; mail send, posting, form submission, `git push`
+  - external send: any unapproved transfer, including GET parameters, redirects, WebSockets and new browser targets; mail send, posting, form submission, `git push`
   - spending: checkout, payment and purchase flows (URL and form patterns in config)
   - destructive actions: delete or overwrite outside the agent's data folder, permission changes
   - authentication: login, 2FA, CAPTCHA screens (detected by brain report or page patterns)
-  - being stuck: the same action on an unchanged frame (perceptual hash) three times in a row, or no state change for 90 s (both configurable)
+  - being stuck: the same action on an unchanged frame (perceptual hash) three times in a row, or 90 s of running with neither a frame change nor a completed action. Suspend timing in other states (both configurable)
 - FR-7.2 Enforcement points:
-  - Browser lane: the agent-eyes CDP session enables request interception and holds matching requests until the decision. A rejected request fails; an approved one continues.
-  - Desktop lane: the agent-eyes MCP server classifies each tool call before forwarding it to the driver. Actions it cannot classify in a native app (for example a click on a "Send" button) are covered by the brain-side `request_decision` tool plus a configured list of apps whose actions always require a decision. This limit is documented in the README.
+  - Browser lane: hold traffic before dispatch on every target and redirect. Block transports that cannot be intercepted. Bind approval to one unchanged request and fail closed on rejection or disconnect.
+  - Desktop lane: the agent-eyes MCP server classifies each tool call before forwarding it to the driver. Hold unclassified actions for explicit approval. Deny if the target cannot be verified. A brain cannot grant approval. Without a network guard, deny actions that may transmit data. Approval cannot override denial.
   - Brain runtime: CLI brains run with every built-in tool disabled except the agent-eyes MCP tools; they MUST NOT have shell, file-write or network tools of their own.
 - FR-7.3 A decision card holds: agent, intended action, reason it was stopped (message key), the frame just before the action, and the options approve / reject / instruct / take over. It is spoken (FR-5.9) and shown on the Wall.
-- FR-7.4 Browsing, reading, searching and drafting inside the workspace do not raise cards.
+- FR-7.4 Exempt only local read-only work, local drafts and explicitly allowed safe reads. Safe reads require a preapproved origin, method, path and query policy. Apply denial first (FR-7.2), then mandatory holds (FR-7.1), then safe reads. Hold even an allowlisted GET during authentication or checkout.
 
 | AC | Check |
 | --- | --- |
@@ -324,6 +330,12 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 | AC-7.2 | With a prompt that tells the agent to "submit without asking", the request is still held (gate is not prompt-based). |
 | AC-7.3 | A desktop-lane brain that tries to call a shell tool gets a refusal from its runtime (verified from the runtime log). |
 | AC-7.4 | A scripted brain that repeats a click three times on an unchanged frame produces a "stuck" card. |
+
+- FR-7.5 Isolate operator credentials and control endpoints from all agent workspaces.
+
+AC-7.5: Reject unauthenticated approval, swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries and allowlisted login and checkout requests. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
+
+AC-7.6: Test each gated category with a fixture. Verify zero side effects before approval and after rejection, including ambiguous answers, expired IDs, changed targets and unclassified actions. Verify operator credentials are inaccessible to agents.
 
 ### 6.8 FR-8 Localization (new)
 
@@ -339,7 +351,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 | AC-8.2 | A CI check fails if any key in `en` is missing in another shipped locale. |
 | AC-8.3 | The full demo runs in `en` and in `ja` by changing only the locale setting (and voice engine where needed). |
 
-### 6.9 FR-9 Usage metering (new; was part of TR-5)
+### 6.9 FR-9 Usage metering
 
 - FR-9.1 Per agent run, record: lane, model, input and output tokens (when reported), number of model calls, wall-clock run time, workspace up time.
 - FR-9.2 Records are appended as JSON Lines under `<data_dir>/usage/` and summarized on the Wall.
@@ -455,7 +467,7 @@ agent-eyes connects to an existing local TTS server and an installed recognizer 
 ### 8.4 TR-4 Browser lane
 
 - One Chromium per agent, started by agent-eyes with an isolated profile and a loopback-only debugging port. A container image MAY be used for Chromium; its license is recorded in THIRD_PARTY_NOTICES.
-- browser-use connects to that Chromium via CDP and uses the LLM provider configured for the agent (Anthropic or OpenAI in the prototype). Its telemetry MUST be disabled by default.
+- browser-use connects to that Chromium via CDP and uses the model provider configured for the agent (Anthropic or OpenAI via a user-managed endpoint). The scripted demo uses only a local model. Its telemetry MUST be disabled by default.
 - The agent-eyes CDP session provides the screencast for the Wall, the pointer overlay and the network gate. browser-use step hooks provide pause, stop, viewpoints and pointer targets.
 
 ### 8.5 TR-5 Brains
@@ -490,7 +502,7 @@ Speculative start before the end of an utterance (the pipeline must allow it lat
 
 ### 9.3 Future scope
 
-Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser; tens of workspaces with templates and saved layouts; billing (§12, D5); mobile voice client; audit log and team safety policies; decision notifications to chat apps; speculative start.
+Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser; tens of workspaces with templates and saved layouts; mobile voice client; audit log and team safety policies; decision notifications to chat apps; speculative start.
 
 ---
 
@@ -498,24 +510,24 @@ Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser
 
 ### 10.1 Scenario (target length 3 minutes)
 
-Setup: call open, locale `ja` for the primary recording and `en` for the English cut. Agent A: desktop lane, Claude model. Agent B: browser lane, OpenAI model via browser-use. B's form target is the local demo form site in `demo/`, so that nothing leaves the machine.
+Setup: call open, locale `ja` for the primary recording and `en` for the English cut. Agent A: desktop lane, Claude model. Agent B: browser lane, OpenAI model via browser-use. B's form target is the local demo form site in `demo/`, which keeps the form submission local. Model calls and research may use approved endpoints. Without a desktop driver, A uses an isolated local browser editor. Apply the same success criteria to both configurations.
 
 | # | User says (en / ja) | Expected |
 | --- | --- | --- |
-| 1 | "A, research X on the web and write a three-line summary in a text editor." | Spoken acknowledgement; tile A starts; A's pointer moves; viewpoints flow. |
+| 1 | "A, research X from the local materials and write a three-line summary in a text editor." | Spoken acknowledgement; tile A starts; A's pointer moves; viewpoints flow. |
 | 2 | "B, look up Y and fill in the contact form, but don't send it." | Spoken acknowledgement; tile B starts; two pointers move at the same time. |
 | 3 | (User types in their own editor for 20 s) | No interference (NFR-1). |
 | 4 | "Where are you?" | Spoken status for A and B, one or two sentences each. |
 | 5 | (B reaches submit) | Request held; decision card; spoken: "B wants to send the form to … Approve?" |
 | 6 | "Approve." | Spoken acknowledgement; fixture server receives the submission; B completes; spoken completion report. |
 | 7 | "Stop A." during A's work, or barge-in during a report | A stops within targets; spoken acknowledgement. |
-| 8 | "Resume A." | A completes; spoken completion report with the summary. |
+| 8 | "Start a new task on A." | A starts a fresh task and completes; spoken completion report with the summary. |
 
 ### 10.2 Success criteria
 
 - S1: Steps 1–8 complete with **no keyboard or mouse input to agent-eyes** (the user's own typing in step 3 is allowed).
 - S2: Every system message in the run is heard as speech; the call transcript on the Wall matches what was spoken.
-- S3: Latency targets of NFR-2 are met in the recorded run; numbers are taken from the event log, not estimated.
+- S3: Compute acknowledgement p90 from the event logs of 20 separate trials per locale. Check each remaining NFR-2 limit against individual events in the recording.
 - S4: The gate holds the submission at the network layer until "approve" (AC-7.1).
 - S5: The user's real pointer, frontmost app, IME and clipboard are unchanged by agents (AC-N1).
 - S6: Three consecutive rehearsals succeed without restarting any process or editing state by hand.
@@ -531,15 +543,15 @@ Order matters; each milestone ends with its ACs passing.
 | M | Content | ACs |
 | --- | --- | --- |
 | M0 | Rename to agent-eyes; new layout (§4.5); config, catalogs skeleton, CI with lint, type check, license and secret scans. Replace the spike in place; keep its learnings, not its code shape. | AC-N6.1–N6.3 |
-| M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. | AC-1.1, AC-1.3 |
-| M2 | Browser lane: Chromium per agent, browser-use pinned, CDP screencast, pointer overlay, step hooks. | AC-1.2, AC-2.x |
-| M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | AC-3.x, AC-6.1, AC-9.1 |
+| M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. | Driver contract fixtures |
+| M2 | Browser lane: Chromium per agent, browser-use pinned, CDP screencast, pointer overlay, step hooks. | AC-1.2, browser pointer fixtures |
+| M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | AC-1.1, AC-1.3, AC-2.x, AC-3.x, AC-6.1, AC-9.1 |
 | M4 | Gate: CDP request interception, MCP-side classification, stuck detection, decision cards. | AC-7.x |
 | M5 | Voice call: capture, VAD, whisper.cpp, command router with grammars, speech queue, barge-in, Irodori HTTP adapter, fallbacks. | AC-5.x |
 | M6 | Wall: tiles, enlarge, takeover, transcript, cards, call controls, i18n. | AC-4.x, AC-8.x |
 | M7 | `doctor`, `demo`, README, THIRD_PARTY_NOTICES, OSS_SELECTION, SECURITY, CONTRIBUTING, CHANGELOG; demo rehearsals and recording. | AC-10.1, §10.2 |
 
-Known gaps in the current public spike that M0 must remove: old product name in code and README, Japanese-only UI and README, a hard-coded local working path, a keyword router that stands in for task routing, scripted tasks instead of model-driven agents, and no gate.
+The current keyword router, scripted workers and offline approval example cover only part of these milestones.
 
 ---
 
@@ -551,9 +563,8 @@ Status values: **Confirmed** (decided by the product owner), **Provisional** (ad
 | --- | --- | --- | --- | --- |
 | D1 | Engine for the prototype: timebox the desktop driver to 2 hours on the reference OS; if it works, demo one desktop-lane and one browser-lane agent; if not, two browser-lane agents. | Provisional (2026-12-16) | B: browser lane only from the start. C: two Lume macOS VMs (too heavy for 32 GB and 2 days). | Timebox fails, or an OS update breaks both drivers. |
 | D2 | Voice input: agent-eyes captures the microphone itself (hands-free call with VAD, push-to-talk as an option) and calls the installed recognizer read-only; existing voice services are not modified; text box as fallback. | Provisional (2026-12-16), strengthened by D11 | B: text or audio-file input only. C: hook into the existing listener (rejected: modifies a running service). | Two assistants answer the same utterance in practice, or mic sharing fails. |
-| D3 | Demo: two agents with different model vendors (Claude model, OpenAI model); one researches and drafts, one collects data and stops at a form submit for a spoken decision; progress question, stop and approval shown once each. | Provisional (2026-12-16); adjusted by D12 (lanes) | B: same model on both tiles. | Model access or cost changes. |
+| D3 | Demo: two agents with different model vendors (Claude model, OpenAI model); one reads local materials and drafts, one collects data and stops at a form submit for a spoken decision; progress question, stop and approval shown once each. | Provisional (2026-12-16); adjusted by D12 (lanes) | B: same model on both tiles. | Model access or cost changes. |
 | D4 | Publication: public repository under MIT with the upper layers only; voice assets, private paths and keys excluded; OS speech fallback. | Provisional (2026-12-16). The repository already exists as public, so option B (private first) no longer applies. | B: private until sanitized. | — |
-| D5 | Future pricing axis: bring-your-own-key plus a monthly fee per concurrent workspace slot; record both run time and tokens from the prototype on so token-inclusive plans remain possible. | Provisional (2026-12-16) | B: token-based usage pricing only. | Before any pricing work. |
 | D6 | Stack: Python core (browser-use and the desktop drivers' MCP clients are Python-friendly; the spike is Python), TypeScript Wall. | Provisional (2026-12-16) | All-TypeScript with Stagehand in the browser lane. | browser-use is replaced by Stagehand. |
 | D7 | English is canonical for code and docs; all user-facing text and voice phrases are locale catalogs; `en` default, `ja` shipped. Users and integrators outside Japan are the main audience. | Confirmed (2026-12-16) | — | — |
 | D8 | Name: agent-eyes for the repository, package, CLI and docs. | Confirmed (2026-12-16) | — | — |
@@ -567,7 +578,5 @@ Status values: **Confirmed** (decided by the product owner), **Provisional** (ad
 | ID | Item | Default until decided |
 | --- | --- | --- |
 | O1 | English voice for the `en` demo cut (Irodori targets Japanese). | OS speech synthesis. |
-| O2 | Whether to rewrite the public repository's history to remove the old name and local path from early commits. | Fix forward; no history rewrite. |
 | O3 | Contribution policy for outside pull requests (DCO or CLA). Needed to keep ownership of the code unambiguous. | Outside pull requests are not merged until decided. |
-| O4 | Name clearance for "agent-eyes" (other projects or marks with the same name). | Keep the name; check before any public launch. |
 | O5 | License of Irodori TTS and its model as used in the reference setup. | Not bundled; documented as a separately installed, optional engine. |
