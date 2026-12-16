@@ -335,7 +335,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 
 AC-7.5: Reject unauthenticated requests to every Wall endpoint, including reads, frames, task commands, speech and approvals. Reject swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries and allowlisted login and checkout requests. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
 
-AC-7.6: Test each gated category with a fixture. Verify zero side effects before approval and after rejection, including ambiguous answers, expired IDs, changed targets and unclassified actions. Verify operator credentials are inaccessible to agents.
+AC-7.6: Test each gated category with a fixture. Verify zero side effects before approval and after rejection, including ambiguous answers, expired IDs, changed targets and unclassified actions. Verify that neither desktop nor browser workspaces can read operator credentials or connect to control endpoints. A reachable endpoint returning an authentication error fails the isolation test.
 
 ### 6.8 FR-8 Localization (new)
 
@@ -353,12 +353,12 @@ AC-7.6: Test each gated category with a fixture. Verify zero side effects before
 
 ### 6.9 FR-9 Usage metering
 
-- FR-9.1 Per agent run, record: lane, model, input and output tokens (when reported), number of model calls, wall-clock run time, workspace up time.
+- FR-9.1 Per agent run, record the run ID, agent ID, terminal state, lane, model, input and output tokens (when reported), number of model calls, wall-clock run time, workspace up time.
 - FR-9.2 Records are appended as JSON Lines under `<data_dir>/usage/` and summarized on the Wall.
 
 | AC | Check |
 | --- | --- |
-| AC-9.1 | After the demo, the usage file holds one record per agent with non-zero run time and, for API-backed brains, non-zero token counts. |
+| AC-9.1 | For each rehearsal, verify three distinct run IDs with positive run times. A stops once and completes once. B completes once. Compare reported token counts with provider receipts where available. |
 
 ### 6.10 FR-10 Configuration and setup (new)
 
@@ -527,7 +527,7 @@ Setup: call open, locale `ja` for the primary recording and `en` for the English
 
 - S1: Steps 1–8 complete with **no keyboard or mouse input to agent-eyes** (the user's own typing in step 3 is allowed).
 - S2: Every system message in the run is heard as speech; the call transcript on the Wall matches what was spoken.
-- S3: Compute acknowledgement p90 from the event logs of 20 separate trials per locale. Check each remaining NFR-2 limit against individual events in the recording.
+- S3: Compute acknowledgement p90 from the event logs of 20 separate trials per locale. Use one monotonic clock per run to log stop acceptance and driver input dispatch. Verify no input is sent more than 500 ms after acceptance. Use synchronized event logs for other internal timings and the recording for audible or visible outcomes. Verify every remaining NFR-2 limit against each applicable event.
 - S4: The gate holds the submission at the network layer until "approve" (AC-7.1).
 - S5: The user's real pointer, frontmost app, IME and clipboard are unchanged by agents (AC-N1).
 - S6: Three consecutive rehearsals succeed without restarting any process or editing state by hand.
@@ -545,11 +545,11 @@ Order matters; each milestone ends with its ACs passing.
 | M0 | Rename to agent-eyes; new layout (§4.5); config, catalogs skeleton, CI with lint, type check, license and secret scans. Replace the spike in place; keep its learnings, not its code shape. | AC-N6.1–N6.3 |
 | M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. | Driver contract fixtures |
 | M2 | Browser lane: Chromium per agent, browser-use pinned, CDP screencast, pointer overlay, step hooks. | AC-1.2, browser pointer fixtures |
-| M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | AC-1.1, AC-1.3, AC-2.x, AC-3.x, AC-6.1, AC-9.1 |
+| M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | Event order, overlapping lifetimes, failure isolation and run records with scripted workers |
 | M4 | Gate: CDP request interception, MCP-side classification, stuck detection, decision cards. | Policy fixtures with simulated operator responses |
-| M5 | Voice call: capture, VAD, whisper.cpp, command router with grammars, speech queue, barge-in, Irodori HTTP adapter, fallbacks. | AC-5.x |
-| M6 | Wall: tiles, enlarge, takeover, transcript, cards, call controls, i18n. | AC-4.x, AC-7.x, AC-8.x |
-| M7 | `doctor`, `demo`, README, THIRD_PARTY_NOTICES, OSS_SELECTION, SECURITY, CONTRIBUTING, CHANGELOG; demo rehearsals and recording. | AC-10.1, §10.2 |
+| M5 | Voice call: capture, VAD, whisper.cpp, command router with grammars, speech queue, barge-in, Irodori HTTP adapter, fallbacks. | Audio and recognition fixtures without the Wall |
+| M6 | Wall: tiles, enlarge, takeover, transcript, cards, call controls, i18n. Run §10.1 manually with local fixtures before adding the CLI in M7. | AC-1.1, AC-1.3, AC-2.x through AC-8.x |
+| M7 | `doctor`, `demo`, README, THIRD_PARTY_NOTICES, OSS_SELECTION, SECURITY, CONTRIBUTING, CHANGELOG; demo rehearsals and recording. | AC-9.1, AC-10.1, §10.2 |
 
 The current keyword router, scripted workers and offline approval example cover only part of these milestones.
 

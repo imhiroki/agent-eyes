@@ -97,6 +97,7 @@ class CdpClient:
             self.http_base + "/json/new?about:blank", method="PUT")
         with urllib.request.urlopen(req, timeout=15) as r:
             target = json.loads(r.read())
+        self._target_lock = threading.Lock()
         self.target_id = target.get("id")
         try:
             self.ws = _Ws(target["webSocketDebuggerUrl"])
@@ -129,7 +130,7 @@ class CdpClient:
             try:
                 msg = json.loads(self.ws.recv_text())
             except Exception:
-                self._disconnect()
+                self.close()
                 return
             with self._lock:
                 request = self._pending.get(msg.get("id"))
@@ -168,13 +169,14 @@ class CdpClient:
         return msg.get("result", {})
 
     def _close_target(self):
-        if self.target_id:
+        with self._target_lock:
+            target_id, self.target_id = self.target_id, None
+        if target_id:
             try:
-                with urllib.request.urlopen(self.http_base + "/json/close/" + self.target_id, timeout=3):
+                with urllib.request.urlopen(self.http_base + "/json/close/" + target_id, timeout=3):
                     pass
             except OSError:
                 pass
-            self.target_id = None
 
     def close(self):
         self._disconnect()

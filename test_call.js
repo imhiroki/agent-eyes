@@ -17,9 +17,10 @@ async function utterances(count = 2) {
       querySelector: () => phone,
       createElement: () => ({}),
     },
-    navigator: {mediaDevices: {getUserMedia: async () => ({})}},
+    navigator: {mediaDevices: {getUserMedia: async () => ({getTracks: () => []})}},
     AudioContext: class {
       resume() {}
+      close() {}
       createMediaStreamSource() { return {connect() {}}; }
       createScriptProcessor() { return Object.assign(processor, {connect() {}}); }
     },
@@ -109,4 +110,80 @@ test('a recognized emergency stop overtakes unfinished transcription', async () 
   recognitions[0]('report');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(commands, ['stop all']);
+});
+
+test('urgent stop cannot let yes overtake a pending no or stop all', async () => {
+  for (const first of ['no', 'stop all']) {
+    const {commands, recognitions} = await utterances(3);
+    recognitions[1]('stop A');
+    recognitions[2]('yes');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands, ['stop A']);
+    recognitions[0](first);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands, first === 'no' ? ['stop A', 'no', 'yes'] : ['stop A', 'stop all']);
+  }
+});
+
+test('only uninterrupted speech marks the current decision as heard', async () => {
+  const {runtime} = await utterances(0);
+  let voice;
+  runtime.document.documentElement.lang = 'en';
+  runtime.SpeechSynthesisUtterance = class {};
+  runtime.window.speechSynthesis = {
+    getVoices: () => [{lang:'en', localService:true}],
+    speak: value => { voice = value; },
+    cancel() {},
+  };
+  for (const interrupt of [true, false]) {
+    vm.runInNewContext(`
+      activeDecision = 'current';
+      pendingSpeech.set(1, {kind:'decision', decision_id:activeDecision});
+      say('Approve?', 1);
+    `, runtime);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(vm.runInNewContext('spokenDecision', runtime), null);
+    if (interrupt) runtime.interrupt();
+    voice.onend();
+    assert.equal(vm.runInNewContext('spokenDecision', runtime), interrupt ? null : 'current');
+  }
+});
+
+test('a new call announces an outstanding decision even after the event was read', async () => {
+  const {runtime} = await utterances(0);
+  runtime.document.querySelector = () => ({replaceChildren() {}, prepend() {}});
+  runtime.labels.decision = 'Approve?';
+  const messages = [];
+  runtime.say = text => messages.push(text);
+  vm.runInNewContext("last = 90; activeDecision = 'pending'; showEvents([]); showEvents([]);", runtime);
+  assert.deepEqual(messages, ['C. Approve?']);
+});
+
+test('a silent decision does not block completion announcements', async () => {
+  const {runtime} = await utterances(0);
+  runtime.document.querySelector = () => ({replaceChildren() {}, prepend() {}});
+  runtime.labels.decision = 'Approve?';
+  runtime.SLOTS = {a:{name:'A'}};
+  runtime.document.documentElement.lang = 'en';
+  vm.runInNewContext("activeDecision = 'silent'; showEvents([{slot:'a', id:1, text:'Done', kind:'result'}]);", runtime);
+  await new Promise(resolve => setImmediate(resolve));
+  vm.runInNewContext('showEvents([])', runtime);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(vm.runInNewContext('spokenDecision', runtime), null);
+  assert.equal(vm.runInNewContext('pendingSpeech.size', runtime), 0);
+});
+
+test('a new call cannot inherit an unacknowledged start', async () => {
+  const {runtime} = await utterances(0);
+  const requests = [];
+  runtime.fetch = async (path, {body}) => {
+    requests.push(JSON.parse(body));
+    return new Promise(() => {});
+  };
+  runtime.command('report', 0);
+  runtime.hangup();
+  await vm.runInNewContext('phone.onclick()', runtime);
+  vm.runInNewContext("command('stop A', stopGeneration)", runtime);
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].client, requests[1].client);
 });

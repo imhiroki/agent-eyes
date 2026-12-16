@@ -5,6 +5,7 @@ let listening = false, speaking = false, recognizing = 0;
 let recognition = Promise.resolve();
 let stopGeneration = 0, activeDecision = null;
 const pendingSpeech = new Map();
+let spokenDecision = null, failedDecision = null, acknowledged = {};
 
 async function post(path, body) {
   const response = await fetch(path, {method:'POST', body});
@@ -30,6 +31,20 @@ function say(text, id) {
     const event = pendingSpeech.get(id);
     return !id || (event && (event.kind !== 'decision' || event.decision_id === activeDecision));
   };
+  const failed = () => {
+    if (turn !== epoch) return;
+    if (pendingSpeech.get(id)?.kind === 'decision') failedDecision = activeDecision;
+    pendingSpeech.delete(id);
+    reply.textContent += ' ' + labels.silent;
+  };
+  const finished = resolve => () => {
+    if (turn === epoch && valid()) {
+      const event = pendingSpeech.get(id);
+      if (event?.kind === 'decision') spokenDecision = event.decision_id;
+      pendingSpeech.delete(id);
+    }
+    resolve();
+  };
   text = text.replace(/https?:\/\/\S{33,}/g, labels.link).slice(0,200);
   const turn = epoch;
   queue = queue.then(async () => {
@@ -47,35 +62,36 @@ function say(text, id) {
     gain.gain.value = 10 ** (gainDb / 20);
     playing.connect(gain).connect(context.destination);
     await new Promise(resolve => {
-      playing.onended = resolve;
+      playing.onended = finished(resolve);
       record(text);
-      pendingSpeech.delete(id);
       playing.start();
     });
   }).catch(async () => {
     if (turn !== epoch || !valid()) return;
     record(text);
-    pendingSpeech.delete(id);
     reply.textContent = text;
     const local = window.speechSynthesis?.getVoices().find(voice =>
       voice.localService && voice.lang.startsWith(document.documentElement.lang));
     if (!local) {
-      reply.textContent += ' ' + labels.silent;
+      failed();
       return;
     }
     await new Promise(resolve => {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.voice = local;
       utterance.lang = document.documentElement.lang;
-      utterance.onend = resolve;
+      utterance.onend = finished(resolve);
       utterance.onerror = () => {
-        if (turn === epoch) reply.textContent += ' ' + labels.silent;
+        failed();
         resolve();
       };
       window.speechSynthesis.speak(utterance);
     });
   });
 }
+const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
+let client = newClient();
+let sequence = 0;
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
@@ -87,14 +103,18 @@ function observeGeneration(value) {
   }
   clock = value;
 }
-async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation) {
+async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
   interrupt();
   const turn = epoch;
   try {
-    const payload = {text, defer:true, decision_id:decision};
+    const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
+    payload.manual = capturedGeneration === undefined;
+    if (!payload.manual) payload.acknowledged = acknowledged;
+    if (!payload.manual && decision !== activeDecision) payload.decision_id = null;
     const result = await post('/voice', JSON.stringify(payload));
+    if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     const current = turn === epoch;
     observeGeneration(result);
     if (!current || result.generation < clock.generation) return;
@@ -121,10 +141,14 @@ function showEvents(events) {
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
   for (const event of pending.sort((a,b) => priority[a.kind] - priority[b.kind])) {
-    if (!listening || event.kind === 'error') continue;
+    if (!listening || event.kind === 'error' || event.kind === 'decision') continue;
     if (event.kind === 'view' && events.some(other =>
       other.slot === event.slot && other.id > event.id)) continue;
     pendingSpeech.set(event.id, event);
+  }
+  if (listening && activeDecision && spokenDecision !== activeDecision && failedDecision !== activeDecision && !pendingSpeech.has(activeDecision)) {
+    pendingSpeech.set(activeDecision, {kind:'decision', slot:'c', text:labels.decision,
+      id:activeDecision, decision_id:activeDecision});
   }
   for (const event of [...pendingSpeech.values()].sort((a,b) => priority[a.kind] - priority[b.kind])) {
     if (event.kind === 'view' && events.some(other => other.slot === event.slot && other.id > event.id)) {
@@ -142,6 +166,9 @@ function showEvents(events) {
   }
 }
 function hangup() {
+  acknowledged = {};
+  failedDecision = spokenDecision = null;
+  client = newClient();
   listening = speaking = false;
   recognition = Promise.resolve();
   recognizing = 0;
@@ -163,7 +190,7 @@ phone.onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
     const input = context.createMediaStreamSource(stream);
     const processor = context.createScriptProcessor(1024, 1, 1);
-    let chunks = [], quiet = 0, generation, decision, version;
+    let chunks = [], quiet = 0, generation, decision, version, number;
     const inputStream = stream;
     processor.onaudioprocess = async event => {
       if (!listening || inputStream !== stream) return;
@@ -171,9 +198,10 @@ phone.onclick = async () => {
       const loud = samples.reduce((sum,x) => sum+x*x,0)/samples.length > .0004;
       if (!loud && !speaking) return;
       if (!speaking) {
+        number = ++sequence;
         version = clock.generation;
         generation = stopGeneration;
-        decision = activeDecision;
+        decision = spokenDecision;
         interrupt();
       }
       speaking = true;
@@ -183,22 +211,24 @@ phone.onclick = async () => {
       const audio = new Blob(chunks);
       chunks = [];
       speaking = false;
-      const session = stream, captured = generation, target = decision, stamp = version;
+      const session = stream, captured = generation, target = decision, stamp = version, order = number;
       recognizing++;
       const response = post('/listen', audio).catch(() => null);
       const previous = recognition;
-      recognition = response.then(async result => {
+      const current = response.then(async result => {
         if (!result?.urgent) await previous;
         if (stream !== session || !listening || captured !== stopGeneration) return;
         if (!result) throw Error('Whisper');
         record("🎙 " + result.text);
-        await command(result.text, captured, target, stamp);
+        await command(result.text, captured, target, stamp, order);
       }).catch(() => { reply.textContent = labels.failed; })
         .finally(() => { if (stream === session) recognizing--; });
+      recognition = Promise.all([previous, current]).then(() => undefined);
     };
     input.connect(processor);
     processor.connect(context.destination);
     phone.textContent = labels.end;
+    client = newClient();
     listening = true;
   } catch {
     hangup();
