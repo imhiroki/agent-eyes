@@ -1,0 +1,7 @@
+{
+  "name": "agent-eyes",
+  "private": true,
+  "scripts": {
+    "test": "python3 -m unittest -q && node --test test_call.js"
+  }
+}
