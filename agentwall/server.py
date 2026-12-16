@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .worker import Worker
 from .browser_worker import BrowserWorker
+from .strings import t
 
 TTS_URL = "http://127.0.0.1:18950/speak"
 WORK_DIR = os.path.expanduser("~/Workspace/agent-workspace-proto/work")
@@ -77,24 +78,26 @@ class Wall:
     def route_voice(self, text):
         """Tiny keyword router standing in for the Saber brain: spoken
         instructions pick a worker and a task. Returns a spoken reply."""
-        t = text.replace(" ", "")
-        if "計算" in t:
+        low = text.lower().replace(" ", "")
+        if "計算" in low or "calc" in low or "compute" in low:
             self.run_task("b", "calc", {})
-            return "Bに計算を頼みました"
-        if "ブラウザ" in t or "ページ" in t or "サイト" in t:
+            return t("voice_reply_calc")
+        if ("ブラウザ" in low or "ページ" in low or "サイト" in low
+                or "browser" in low or "page" in low or "site" in low):
             self.run_task("c", "browse", {})
-            return "Cにブラウザ作業を頼みました"
-        if "報告" in t or "レポート" in t or "書いて" in t:
+            return t("voice_reply_browse")
+        if ("報告" in low or "レポート" in low or "書いて" in low
+                or "report" in low or "write" in low):
             self.run_task("a", "report", {})
-            return "Aに報告書を頼みました"
-        return "作業場への指示として受け取りました。報告、計算、ブラウザのどれかで頼んでみてください"
+            return t("voice_reply_report")
+        return t("voice_reply_fallback")
 
 
 WALL = Wall()
 
 HTML = r"""<!doctype html>
-<html lang="ja"><head><meta charset="utf-8">
-<title>Agent Wall — 見えるエージェント作業場</title>
+<html lang="en"><head><meta charset="utf-8">
+<title>Agent Eyes — a visible workspace for agents</title>
 <style>
   body{background:#0b0e13;color:#e8ecf1;font-family:-apple-system,"Hiragino Sans",sans-serif;margin:0;padding:16px}
   h1{font-size:18px;margin:0 0 4px}
@@ -114,18 +117,18 @@ HTML = r"""<!doctype html>
   #log{background:#12161d;border:1px solid #2a3342;border-radius:12px;padding:10px;height:180px;overflow:auto;font-size:12px;line-height:1.7}
   .ev-a{color:#ffab91}.ev-b{color:#a5d8ff}.ev-c{color:#b2f2bb}.ev-error{color:#ff8787}
 </style></head><body>
-<h1>Agent Wall — 見えるエージェント作業場</h1>
-<div class="sub">各エージェントは隔離された自分の画面（仮想ディスプレイ／専用ブラウザ）で作業します。あなたのポインターと画面は使いません。</div>
+<h1>Agent Eyes — a visible workspace for agents</h1>
+<div class="sub">Each agent works on its own isolated screen (a virtual display or a dedicated browser). Your pointer, focus and screen are never used.</div>
 <div class="bar">
-  <input id="cmd" placeholder="声の入口（例: 報告書を書いて / 計算して / ブラウザで開いて）">
-  <button onclick="sendCmd()">指示する（音声応答つき）</button>
-  <button onclick="task('a','report')">A: 報告書</button>
-  <button onclick="task('b','calc')">B: 計算</button>
-  <button onclick="task('c','browse')">C: ブラウザ</button>
-  <button onclick="demoAll()">デモ一斉開始</button>
+  <input id="cmd" placeholder="Voice entry (e.g. write a report / calculate / open the browser)">
+  <button onclick="sendCmd()">Send (spoken reply)</button>
+  <button onclick="task('a','report')">A: Report</button>
+  <button onclick="task('b','calc')">B: Calculate</button>
+  <button onclick="task('c','browse')">C: Browser</button>
+  <button onclick="demoAll()">Start demo (all)</button>
 </div>
 <div class="grid" id="grid"></div>
-<h3 style="margin:14px 0 6px;font-size:14px">見解の流れ</h3>
+<h3 style="margin:14px 0 6px;font-size:14px">Stream of viewpoints</h3>
 <div id="log"></div>
 <script>
 const SLOTS = {a:{name:'Claude-A',color:'#ff7847'},b:{name:'Codex-B',color:'#47c2ff'},c:{name:'Browser-C',color:'#7dff8a'}};
@@ -231,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif self.path == "/voice":
             reply = WALL.route_voice(data.get("text", ""))
-            emit("a", "view", f"声の指示: {data.get('text','')} → {reply}")
+            emit("a", "view", t("voice_event", text=data.get('text', ''), reply=reply))
             wav = speak(reply)
             audio = f"/sayfile/{os.path.basename(wav)}" if wav else None
             self._json({"ok": True, "reply": reply, "audio": audio})

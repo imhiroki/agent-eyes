@@ -10,6 +10,7 @@ import base64
 import time
 
 from .cdp import CdpClient, CdpError
+from .strings import t
 
 CURSOR_JS = """
 (() => {
@@ -52,8 +53,7 @@ class BrowserWorker:
             "width": self.viewport["width"], "height": self.viewport["height"],
             "deviceScaleFactor": 1, "mobile": False})
         self.status = "ready"
-        self.emit(self.slot, "view",
-                  "専用ブラウザ（CDP）を用意しました。ユーザーのブラウザとは別実体です")
+        self.emit(self.slot, "view", t("browser_ready"))
 
     def stop(self):
         if self.client:
@@ -98,13 +98,13 @@ class BrowserWorker:
         try:
             payload = payload or {}
             url = payload.get("url") or "https://example.com"
-            self.emit(self.slot, "view", f"{url} を開きます")
+            self.emit(self.slot, "view", t("browser_open", url=url))
             self.navigate(url)
             self._move_cursor(640, 300)
             self.screenshot()
             link_text = payload.get("click_text")
             if link_text:
-                self.emit(self.slot, "view", f"「{link_text}」のリンクを探して押します")
+                self.emit(self.slot, "view", t("browser_find_link", text=link_text))
                 r = self.client.call("Runtime.evaluate", {
                     "expression": (
                         "(() => { const a = [...document.querySelectorAll('a')]"
@@ -118,11 +118,11 @@ class BrowserWorker:
                     time.sleep(2.0)
                     self._inject_cursor()
                 else:
-                    self.emit(self.slot, "view", "リンクが見つかりませんでした")
+                    self.emit(self.slot, "view", t("browser_link_not_found"))
             self._move_cursor(900, 600)
             self.screenshot()
             self.status = "done"
-            self.emit(self.slot, "view", "ブラウザ作業が終わりました")
+            self.emit(self.slot, "view", t("browser_done"))
         except CdpError as e:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])

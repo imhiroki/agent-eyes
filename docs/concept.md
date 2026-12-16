@@ -1,6 +1,7 @@
 # Concept
 
-- 頼むのは声（または文字）。作業するのはエージェントごとの隔離画面。
-- ユーザーは自分のデスクトップで自分の作業を続けながら、作業場の壁で
-  複数のポインターが行き交う様子と各エージェントの見解を眺める。
-- 詰まった所だけが判断としてユーザーに上がる（本試作では見解ログまで）。
+- You ask by voice (or text). Each agent works on its own isolated screen.
+- You keep working on your own desktop while watching several pointers
+  move across the workspace wall, each with its agent's viewpoint next to it.
+- Only the points where an agent is stuck rise to you as decisions
+  (in this prototype: as far as the viewpoint stream).

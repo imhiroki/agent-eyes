@@ -13,6 +13,7 @@ import threading
 import time
 
 from .mcp_client import McpClient, McpError
+from .strings import t
 
 AGENT_SCREEN_BIN = "/Applications/Agent Screen.app/Contents/MacOS/AgentScreen"
 
@@ -40,7 +41,7 @@ class Worker:
         # create_display returns text describing the display incl. its id
         self.display_id = _parse_display_id(text)
         self.status = "ready"
-        self.emit(self.slot, "view", "自分の仮想画面を用意しました。ユーザーの画面には触れません")
+        self.emit(self.slot, "view", t("display_ready"))
         self._shot_thread = threading.Thread(target=self._shot_loop, daemon=True)
         self._shot_thread.start()
 
@@ -107,53 +108,67 @@ class Worker:
             elif kind == "browse":
                 self._task_browse(payload or {})
             else:
-                self.say_view(f"未対応のタスクです: {kind}")
+                self.say_view(t("unsupported_task", kind=kind))
             self.status = "done"
         except McpError as e:
             self.status = "error"
             self.emit(self.slot, "error", str(e)[:300])
 
+    def _fresh_launch(self, app):
+        """Launch an app guaranteeing a window on *this* display.
+
+        If the app is already running with its window on an older (ended)
+        display, launch_app returns no_new_window and keyboard input has
+        nowhere to go. Quitting the leftover instance first avoids that.
+        """
+        import subprocess
+        subprocess.run(["pkill", "-x", app],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        return self.client.call_tool(
+            "launch_app", {"display_id": self.display_id, "app": app})
+
     def _task_report(self, payload):
-        lines = payload.get("lines") or [
-            "作業レポート",
-            "1. 仮想画面の中で作業しています",
-            "2. ユーザーのポインターは動きません",
-            "3. 別のエージェントと並行して進められます",
-        ]
-        self.say_view("テキストエディットで報告書を書きます。まず画面中央を押して入力先を合わせます")
-        self.client.call_tool("launch_app",
-                              {"display_id": self.display_id, "app": "TextEdit"})
+        lines = payload.get("lines") or t("report_default_lines")
+        self.say_view(t("report_start"))
+        self._fresh_launch("TextEdit")
         time.sleep(1.5)
         self._move(640, 400)
         self._computer("left_click", coordinate=[640, 400])
         for i, line in enumerate(lines):
-            self.say_view(f"{i + 1}行目を書きます: {line}")
+            self.say_view(t("report_line", n=i + 1, line=line))
             self._computer("type", text=line, screenshot=False)
             self._computer("key", text="Return", screenshot=False)
             self._move(300 + i * 120, 300 + i * 40)
             time.sleep(0.4)
         self._computer("screenshot")
-        self.say_view("報告書が書けました。内容は仮想画面の中だけにあります")
+        self.say_view(t("report_done"))
 
     def _task_calc(self, payload):
         expr = payload.get("expression") or "128+256"
-        self.say_view(f"計算機で {expr} を計算します。キーボード入力だけで進めます")
-        self.client.call_tool("launch_app",
-                              {"display_id": self.display_id, "app": "Calculator"})
-        time.sleep(1.5)
-        keys = list(expr.replace("x", "*").replace("÷", "/"))
+        self.say_view(t("calc_start", expr=expr))
+        self._fresh_launch("Calculator")
+        time.sleep(2.0)
+        self._move(640, 400)
+        self._computer("left_click", coordinate=[640, 400])
+        key_names = {"+": "plus", "-": "minus", "*": "asterisk",
+                     "/": "slash", "=": "equal", ".": "period"}
+        keys = [key_names.get(ch, ch)
+                for ch in expr.replace("x", "*").replace("÷", "/")]
         for k in keys:
-            self._computer("key", text=k, screenshot=False)
+            # screenshot on every key so the wall tile shows the
+            # expression building up instead of a stale restored state
+            self._computer("key", text=k)
             self._move(200 + int(time.time() * 10) % 800, 500)
             time.sleep(0.25)
-        self._computer("key", text="Return", screenshot=False)
+        self._computer("key", text="Return")
         time.sleep(0.5)
         self._computer("screenshot")
-        self.say_view(f"{expr} の結果を計算機に表示しました")
+        self.say_view(t("calc_done", expr=expr))
 
     def _task_browse(self, payload):
         url = payload.get("url") or "https://example.com"
-        self.say_view(f"Safariで {url} を開いて眺めます")
+        self.say_view(t("browse_start", url=url))
         self.client.call_tool("launch_app",
                               {"display_id": self.display_id, "app": "Safari",
                                "open": url})
@@ -163,7 +178,7 @@ class Worker:
                        scroll_direction="down", scroll_amount=5)
         time.sleep(0.8)
         self._computer("screenshot")
-        self.say_view("ページを開いて少しスクロールしました")
+        self.say_view(t("browse_done"))
 
 
 def _parse_display_id(text):
