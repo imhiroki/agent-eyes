@@ -18,7 +18,10 @@ function interrupt() {
   window.speechSynthesis?.cancel();
   playing = null;
   queue = Promise.resolve();
-  for (const event of pendingSpeech.values()) event.queued = false;
+  for (const event of pendingSpeech.values()) {
+    if (event.started && event.kind !== 'decision') pendingSpeech.delete(event.id);
+    else event.queued = false;
+  }
 }
 function record(text) {
   const row = document.createElement('div');
@@ -56,6 +59,7 @@ function say(text, id) {
     const data = await (await fetch(result.audio)).arrayBuffer();
     const buffer = await context.decodeAudioData(data);
     if (turn !== epoch || !valid()) return;
+    if (id) pendingSpeech.get(id).started = true;
     playing = context.createBufferSource();
     playing.buffer = buffer;
     const gain = context.createGain();
@@ -85,6 +89,7 @@ function say(text, id) {
         failed();
         resolve();
       };
+      if (id) pendingSpeech.get(id).started = true;
       window.speechSynthesis.speak(utterance);
     });
   });
@@ -98,6 +103,8 @@ function observeGeneration(value) {
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
+    recognition = Promise.resolve();
+    recognizing = 0;
     stopGeneration++;
     interrupt();
   }
@@ -212,6 +219,7 @@ phone.onclick = async () => {
       chunks = [];
       speaking = false;
       const session = stream, captured = generation, target = decision, stamp = version, order = number;
+      if (captured !== stopGeneration) return;
       recognizing++;
       const response = post('/listen', audio).catch(() => null);
       const previous = recognition;
@@ -222,7 +230,7 @@ phone.onclick = async () => {
         record("🎙 " + result.text);
         await command(result.text, captured, target, stamp, order);
       }).catch(() => { reply.textContent = labels.failed; })
-        .finally(() => { if (stream === session) recognizing--; });
+        .finally(() => { if (stream === session && captured === stopGeneration) recognizing--; });
       recognition = Promise.all([previous, current]).then(() => undefined);
     };
     input.connect(processor);

@@ -44,7 +44,7 @@ async function utterances(count = 2) {
       await processor.onaudioprocess({inputBuffer:{getChannelData:()=>[j ? 0 : 1]}});
     }
   }
-  return {commands, recognitions, runtime};
+  return {commands, recognitions, runtime, processor};
 }
 
 test('emergency stop discards commands still being transcribed', async () => {
@@ -186,4 +186,27 @@ test('a new call cannot inherit an unacknowledged start', async () => {
   vm.runInNewContext("command('stop A', stopGeneration)", runtime);
   assert.equal(requests.length, 2);
   assert.notEqual(requests[0].client, requests[1].client);
+});
+
+test('a fresh turn after stop all does not wait for abandoned recognition', async () => {
+  const {commands, recognitions, processor} = await utterances();
+  recognitions[1]('stop all');
+  await new Promise(resolve => setImmediate(resolve));
+  for (let j=0; j<12; j++) {
+    await processor.onaudioprocess({inputBuffer:{getChannelData:()=>[j ? 0 : 1]}});
+  }
+  recognitions[2]('status');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(commands, ['stop all', 'status']);
+  recognitions[0]('report');
+});
+
+test('stop during capture discards the old buffer without blocking announcements', async () => {
+  const {runtime, processor, recognitions} = await utterances(0);
+  const sample = x => processor.onaudioprocess({inputBuffer:{getChannelData:()=>[x]}});
+  await sample(1);
+  await runtime.command('stop all');
+  for (let j=0; j<11; j++) await sample(0);
+  assert.equal(recognitions.length, 0);
+  assert.equal(vm.runInNewContext('recognizing', runtime), 0);
 });

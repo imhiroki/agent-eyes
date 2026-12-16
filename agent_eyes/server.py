@@ -159,7 +159,7 @@ class Wall:
         if match:
             slots = [match[1]]
         if low in ("no", "reject", "いいえ", "却下", "yes", "approve", "はい", "承認"):
-            if not decision_id or decision_id != self.decision_id or self.workers["c"].status != "waiting":
+            if stale("c") or not decision_id or decision_id != self.decision_id or self.workers["c"].status != "waiting":
                 return t("clarify")
             self.decision_id = None
             if low in ("yes", "approve", "はい", "承認"):
@@ -335,7 +335,8 @@ def stop_target(text):
             return None
         return "all"
     phrase = re.sub(r"[,、]\s*please\b", " please", phrase)
-    phrase = re.sub(r"[,、]\s*(?=止めて|とめて|停止|ストップ)", "", phrase)
+    phrase = re.sub(r"(?<=stop)[,、。.!?]\s*(?=(?:agent\s*)?[abc]\b)", " ", phrase)
+    phrase = re.sub(r"^((?:agent\s*|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?(?:を|は)?)[,、。.!?]\s*(?=stop\b|止めて|とめて|停止|ストップ)", r"\1 ", phrase)
     targets = set()
     for clause in re.split(r"[,、。.!?;]|\b(?:then|and)\b", phrase):
         word = re.sub(r"\s+", "", clause).removeprefix("エージェント")
@@ -346,17 +347,18 @@ def stop_target(text):
         if not word or word in ("wait", "okay", "ok", "ちょっと待って", "status", "状況は", "進捗は"):
             continue
         if re.fullmatch(r"(?:pause|resume)[abc]", word):
+            targets.add("mixed")
             continue
         if re.fullmatch(r"(?:(?:please)?stop(?:all(?:agents)?|everything)?)+|(?:(?:全部|全員|すべて|全体|全)?を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?)+", word):
             targets.add("all")
             continue
-        match = re.fullmatch(r"stop(?:agent)?([abc])|([abc])(?:の方|の作業)?(?:だけ)?を?(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?", word)
+        match = re.fullmatch(r"stop(?:agent)?([abc])|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?", word)
         if not match:
             return None
         targets.add(match[1] or match[2])
     if "all" in targets:
         return "all"
-    return targets.pop() if len(targets) == 1 else None
+    return targets.pop() if len(targets) == 1 and "mixed" not in targets else None
 
 
 def is_stop(text):
@@ -450,14 +452,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/listen":
             try:
                 audio = self.rfile.read(n)
-                if len(audio) <= 96000 and SHORT_SPEECH.acquire(False):
-                    try:
-                        text = recognize(audio)
-                    finally:
-                        SHORT_SPEECH.release()
+                pool = TRANSCRIPTIONS
+                if len(audio) <= 96000:
+                    while not pool.acquire(False):
+                        if SHORT_SPEECH.acquire(timeout=.03):
+                            pool = SHORT_SPEECH
+                            break
                 else:
-                    with TRANSCRIPTIONS:
-                        text = recognize(audio)
+                    pool.acquire()
+                try:
+                    text = recognize(audio)
+                finally:
+                    pool.release()
             except (OSError, subprocess.SubprocessError):
                 return self._json({"ok": False}, 503)
             urgent = is_stop(text)
@@ -477,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/voice":
             with WALL.lock:
                 captured = data.get("generation")
-                if data.get("manual") is True and is_stop(data["text"]):
+                if data.get("manual") is True and stop_target(data["text"]) == "all":
                     captured = WALL.generation
                 if type(captured) is not int or not WALL.barrier <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})

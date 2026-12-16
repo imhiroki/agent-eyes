@@ -54,6 +54,8 @@ class GuardTests(unittest.TestCase):
         with patch.object(wall, "run_task") as start:
             wall._route("report", None, before)
             start.assert_not_called()
+        wall._route("no", "request", before - 1)
+        self.assertEqual(wall.decision_id, "request")
         wall._route("yes", "request", before)
         self.assertTrue(wall.decision.is_set())
         self.assertFalse(any(map(is_stop, ("Bを一時停止", "全部止めないで"))))
@@ -152,7 +154,9 @@ class GuardTests(unittest.TestCase):
 
     def test_urgent_routing_uses_the_same_stop_scope(self):
         from agent_eyes.server import is_stop
-        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("全部止めて全部止めて", "abc"),
+        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
+                              ("全部、止めて", "abc"), ("全員、停止", "abc"), ("Aだけ、止めて", "a"),
+                              ("Aの作業を、止めて", "a"), ("Agent A, stop", "a"), ("Aの方は止めて", "a"), ("全部止めて全部止めて", "abc"),
                               ("Stop all! Stop!", "abc"), ("ちょっと待って、全部止めて", "abc"),
                               ("Aを止めて、全部止めて", "abc"), ("pause B, stop all", "abc"),
                               ("エーを止めて", "a"), ("シーを停止", "c"), ("Aの作業を止めて", "a")):

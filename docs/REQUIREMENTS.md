@@ -295,7 +295,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 | AC-5.2 | Each of the following produces audible speech with no user action: task completion, agent failure, decision card. |
 | AC-5.3 | While a long completion report is playing, saying "stop" cuts playback within 300 ms of speech onset and the stop acknowledgement plays next. |
 | AC-5.4 | A proactive report raised while the user is speaking starts only after the user stops, and within 1.5 s of silence. |
-| AC-5.5 | With the TTS server stopped, the same scenario completes using OS speech; with OS speech disabled, using text with a banner. |
+| AC-5.5 | With the TTS server stopped, the same scenario completes using OS speech; with OS speech disabled, using text with a banner and decision buttons. |
 | AC-5.6 | Each phrase in the stop/progress/decision grammar for `en` and `ja` is recognized in a fixture test (recorded audio or transcripts). |
 | AC-5.7 | During the call, the existing voice services on the machine keep running with unchanged config files (checksums before and after). |
 
