@@ -9,7 +9,7 @@ async function utterances(count = 2) {
   const phone = {prepend() {}};
   const recognitions = [];
   const runtime = {
-    Blob,
+    AbortSignal, Blob,
     labels: {},
     window: {addEventListener() {}},
     document: {
@@ -218,7 +218,7 @@ test('a status update before the stop response still allows one acknowledgement'
   let finish;
   runtime.fetch = () => new Promise(resolve => { finish = resolve; });
   const stop = runtime.command('stop all');
-  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped'};
+  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:vm.runInNewContext('[client, sequence]', runtime)};
   runtime.observeGeneration(result);
   finish({ok:true, json:async () => result});
   await stop;
@@ -266,7 +266,7 @@ test('an acknowledgement preempting a result keeps the result available', async 
   let finish;
   runtime.fetch = () => new Promise(resolve => { finish = resolve; });
   const stop = runtime.command('stop all');
-  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped'};
+  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:vm.runInNewContext('[client, sequence]', runtime)};
   runtime.observeGeneration(result);
   vm.runInNewContext("pendingSpeech.set(2, {id:2, slot:'b', kind:'result', text:'Done', queued:true, started:true})", runtime);
   finish({ok:true, json:async () => result});
@@ -297,4 +297,74 @@ test('own stop acknowledgement precedes results even if another worker pauses', 
   await stop;
   runtime.showEvents(events);
   assert.deepEqual(messages, ['Stopped', 'A. Done']);
+});
+
+test('a second recording does not suppress the global stop response', async () => {
+  for (const poll of [true, false]) for (const reverse of [true, false]) {
+    const {runtime, recognitions} = await utterances(2);
+    const spoken = [];
+    runtime.say = text => spoken.push(text);
+    runtime.fetch = async (_, {body}) => {
+      const {client, sequence, text} = JSON.parse(body);
+      if (text === 'stop A') return {ok:true, json:async () => ({ok:false,session:0,generation:1,barrier:1})};
+      const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:[client,sequence]};
+      if (poll) runtime.observeGeneration(result);
+      return {ok:true, json:async () => result};
+    };
+    recognitions[reverse ? 1 : 0]('stop all');
+    recognitions[reverse ? 0 : 1](reverse ? 'stop A' : 'status');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(spoken, ['Stopped']);
+  }
+});
+
+test('a lost stop reply releases the next decision after timeout', async () => {
+  const {runtime} = await utterances(0);
+  const spoken = [];
+  runtime.labels.stopped = 'Stopped';
+  runtime.labels.decision = 'Approve?';
+  runtime.say = text => spoken.push(text);
+  runtime.document.querySelector = () => ({replaceChildren() {}});
+  runtime.SLOTS = {c:{name:'C'}};
+  runtime.fetch = async (_, {body, signal}) => {
+    assert.ok(signal);
+    const {client, sequence} = JSON.parse(body);
+    runtime.observeGeneration({session:0, generation:1, barrier:1, stop_origin:[client,sequence]});
+    throw Error('timeout');
+  };
+  await runtime.command('stop all');
+  vm.runInNewContext("activeDecision = 'new'", runtime);
+  runtime.showEvents([{id:1, slot:'c', kind:'decision', decision_id:'new', text:'Approve?'}]);
+  assert.deepEqual(spoken, ['Stopped', 'C. Approve?']);
+});
+
+test('a rejected command reports failure across a new barrier', async () => {
+  const {runtime} = await utterances(0);
+  runtime.labels.failed = 'Failed';
+  runtime.fetch = async () => ({ok:true, json:async () => ({ok:false,session:0,generation:1,barrier:1})});
+  const pending = runtime.command('report');
+  runtime.observeGeneration({session:0,generation:1,barrier:1});
+  await pending;
+  assert.equal(vm.runInNewContext('reply.textContent', runtime), 'Failed');
+});
+
+test('late stop replies and stale failures cannot replace a newer result', async () => {
+  for (const stopped of [true, false]) {
+    const {runtime} = await utterances(0);
+    runtime.say = () => {};
+    let finish;
+    const clock = {session:0, generation:+stopped, barrier:+stopped};
+    runtime.fetch = (_, {body}) => new Promise((resolve, reject) => {
+      const {client, sequence} = JSON.parse(body);
+      if (stopped) clock.stop_origin = [client, sequence];
+      finish = () => stopped ? resolve({ok:true, json:async () => ({...clock, ok:true, stopped_all:true, reply:'Stopped'})}) : reject(Error());
+    });
+    const pending = runtime.command(stopped ? 'stop all' : 'status');
+    runtime.observeGeneration(clock);
+    runtime.fetch = async () => ({ok:true, json:async () => ({...clock, ok:true, generation:2, reply:'Started'})});
+    await runtime.command('report');
+    finish();
+    await pending;
+    assert.equal(vm.runInNewContext('reply.textContent', runtime), 'Started');
+  }
 });

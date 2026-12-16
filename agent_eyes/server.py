@@ -347,6 +347,8 @@ def stop_target(text):
     phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
     phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
     phrase = re.sub(r"(^|[;,、。.!?])((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
+    phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
+    phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
     phrase = re.sub(r"(^|[;,、。.!?])(?:stop(?:all|everything|(?:agent)?[abc])){2,}",
                     lambda match: re.sub(r"(?<=[abcgl])(?=stop)", ";", match[0]), phrase)
     phrase = re.sub(r"(stop|止めて|とめて|停止|ストップ)(?=(?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?(?:stop|止めて|とめて|停止|ストップ))", r"\1;", phrase)
@@ -503,6 +505,8 @@ class Handler(BaseHTTPRequestHandler):
             with WALL.lock:
                 captured = data.get("generation")
                 client, sequence_id = data.get("client"), data.get("sequence")
+                if client is not None and (not isinstance(client, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", client)):
+                    return self.send_error(400)
                 turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
                 if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})

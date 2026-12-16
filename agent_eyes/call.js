@@ -7,8 +7,8 @@ let stopGeneration = 0, activeDecision = null;
 const pendingSpeech = new Map();
 let spokenDecision = null, failedDecision = null, acknowledged = {};
 
-async function post(path, body) {
-  const response = await fetch(path, {method:'POST', body});
+async function post(path, body, signal) {
+  const response = await fetch(path, {method:'POST', body, signal});
   if (!response.ok) throw Error(path);
   return response.json();
 }
@@ -96,14 +96,17 @@ function say(text, id) {
 }
 const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
 let client = newClient();
-let sequence = 0, awaitingReply = null;
+let sequence = 0, latestSent = 0;
+const awaitingReply = new Set();
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
-    if (value.stop_origin?.[0] !== client || value.stop_origin[1] !== awaitingReply) awaitingReply = null;
+    for (const id of awaitingReply) {
+      if (value.stop_origin?.[0] !== client || value.stop_origin[1] !== id) awaitingReply.delete(id);
+    }
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
@@ -116,20 +119,26 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   interrupt();
   const turn = epoch;
   const caller = client;
-  awaitingReply = number;
+  if (clock.stop_origin?.[0] === client && version >= clock.barrier) awaitingReply.delete(clock.stop_origin[1]);
+  latestSent = Math.max(latestSent, number);
+  awaitingReply.add(number);
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
     payload.manual = capturedGeneration === undefined;
     if (!payload.manual) payload.acknowledged = acknowledged;
     if (!payload.manual && decision !== activeDecision) payload.decision_id = null;
-    const result = await post('/voice', JSON.stringify(payload));
+    const result = await post('/voice', JSON.stringify(payload), AbortSignal.timeout(10000));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     observeGeneration(result);
-    const currentStop = result.stopped_all && caller === client && number === sequence &&
+    const currentStop = result.stopped_all && caller === client && awaitingReply.has(number) &&
       result.session === clock.session && result.barrier === clock.barrier;
+    if (!result.ok) {
+      if (caller === client && number === latestSent && result.barrier === clock.barrier &&
+          (turn === epoch || clock.stop_origin?.[0] !== client)) reply.textContent = labels.failed;
+      return;
+    }
     if (!currentStop && (turn !== epoch || result.generation < clock.generation)) return;
-    if (!result.ok) { reply.textContent = labels.failed; return; }
     if (result.stopped_all && turn !== epoch && !speaking) interrupt(true);
     reply.textContent = result.reply;
     if (speaking) return;
@@ -138,9 +147,13 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     await context.resume();
     if (!speaking && playback === epoch) say(result.reply);
   } catch {
-    reply.textContent = labels.failed;
+    if (caller !== client || !awaitingReply.has(number)) return;
+    const stopped = clock.stop_origin?.[0] === caller && clock.stop_origin[1] === number;
+    if (!stopped && number !== latestSent) return;
+    reply.textContent = stopped ? labels.stopped : labels.failed;
+    if (stopped && !speaking) say(labels.stopped);
   } finally {
-    if (awaitingReply === number) awaitingReply = null;
+    awaitingReply.delete(number);
   }
 }
 function showEvents(events) {
@@ -150,7 +163,7 @@ function showEvents(events) {
     row.textContent = event.t + ' · ' + SLOTS[event.slot].name + ' · ' + event.text;
     return row;
   }));
-  if (listening && (speaking || recognizing || awaitingReply !== null)) return;
+  if (listening && (speaking || recognizing || awaitingReply.size)) return;
   const pending = events.filter(event => event.id > last);
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
@@ -180,7 +193,7 @@ function showEvents(events) {
   }
 }
 function hangup() {
-  awaitingReply = null;
+  awaitingReply.clear();
   acknowledged = {};
   failedDecision = spokenDecision = null;
   client = newClient();

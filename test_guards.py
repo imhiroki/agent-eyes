@@ -271,6 +271,8 @@ class GuardTests(unittest.TestCase):
             ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
             ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
             ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Aを止めてください全部止めて", "abc"), ("Aを停止して全部停止", "abc"),
+            ("Aを止めてくださいAを止めてください", "a"), ("A stop stop everything", "abc"),
             ("Stop A stop A stop all", "abc"), ("Stop A stop A stop A", "a"),
             ("Stop agent A stop agent A stop all", "abc"),
             ("Aを止めてAを止めて", "a"), ("Stop A stop all", "abc"),
@@ -298,6 +300,11 @@ class GuardTests(unittest.TestCase):
             return request._json.call_args.args[0]
 
         with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            invalid = json.dumps(dict(text="stop all", generation=initial, client=chr(0xd800), sequence=1)).encode()
+            request = Mock(path="/voice", headers={"Content-Length":str(len(invalid))}, rfile=io.BytesIO(invalid))
+            Handler.do_POST(request)
+            request.send_error.assert_called_once_with(400)
+            json.dumps(wall.clock(), ensure_ascii=False).encode()
             self.assertFalse(post("status", 1, initial)["stopped_all"])
             self.assertFalse(post("stop A", 2, initial)["stopped_all"])
             wall.route_voice("stop all")
