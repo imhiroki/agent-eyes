@@ -154,7 +154,9 @@ class GuardTests(unittest.TestCase):
 
     def test_urgent_routing_uses_the_same_stop_scope(self):
         from agent_eyes.server import is_stop
-        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
+        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop A. Please stop A.", "a"),
+                              ("Stop A. Please stop all.", "abc"), ("Stop, A, please.", "a"),
+                              ("Stop, agent B please.", "b"), ("pause B and stop", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
                               ("全部、止めて", "abc"), ("全員、停止", "abc"), ("Aだけ、止めて", "a"),
                               ("Aの作業を、止めて", "a"), ("Agent A, stop", "a"), ("Aの方は止めて", "a"), ("全部止めて全部止めて", "abc"),
                               ("Stop all! Stop!", "abc"), ("ちょっと待って、全部止めて", "abc"),
@@ -226,3 +228,125 @@ class GuardTests(unittest.TestCase):
             post("stop A", "caller", 3)
             self.assertTrue(a.lane.cancel.is_set())
             self.assertFalse(b.lane.cancel.is_set())
+
+    def test_repetition_does_not_expand_a_stop_to_other_workers(self):
+        from agent_eyes.server import is_stop
+        for phrase in ("Aだけ止めて、止めて。", "Stop A, stop!", "Aを止めて止めて", "stop A stop",
+                       "A stop stop", "A だけ、止めて", "Aを止めて、ください。"):
+            with self.subTest(phrase=phrase):
+                wall = Wall()
+                wall.decision_id = "still waiting"
+                wall.workers["c"].status = "waiting"
+                wall.workers["b"].status = "working"
+                self.assertTrue(is_stop(phrase))
+                wall.route_voice(phrase)
+                self.assertEqual([key for key,w in wall.workers.items() if w.lane.cancel.is_set()], ["a"])
+                self.assertEqual(wall.decision_id, "still waiting")
+                self.assertEqual(wall.barrier, wall.session)
+        for phrase in ("Stop, all!", "Stop. Everything.", "status stop all", "Aを止めて、全部止めて"):
+            wall = Wall()
+            self.assertTrue(is_stop(phrase))
+            wall.route_voice(phrase)
+            self.assertTrue(all(w.lane.cancel.is_set() for w in wall.workers.values()))
+
+    def test_replayed_manual_stop_cannot_cancel_a_new_task(self):
+        import io
+        import json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        data = json.dumps(dict(text="stop all", defer=True, manual=True, generation=wall.generation)).encode()
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            request = Mock(path="/voice", headers={"Content-Length":str(len(data))})
+            request.rfile = io.BytesIO(data)
+            Handler.do_POST(request)
+            self.assertTrue(wall.workers["a"].lane.cancel.is_set())
+            wall.run_task("a", "report")
+            request.rfile = io.BytesIO(data)
+            Handler.do_POST(request)
+            self.assertFalse(wall.workers["a"].lane.cancel.is_set())
+
+    def test_connected_and_repeated_commands(self):
+        from agent_eyes.server import is_stop
+        for phrase, expected in [
+            ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
+            ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
+            ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Stop, A. Stop, A. Stop all agents.", "abc"), ("OK. Stop, A. Stop, A.", "a"),
+            ("Stop A stop, A, stop, A. Stop all.", "abc"), ("Stop A stop, A, stop, A.", "a"),
+            ("Stop. A. Stop. A. Stop all.", "abc"), ("Stop! A! Stop! A! Stop all!", "abc"),
+            ("Stop, A, stop, A, stop all.", "abc"), ("Stop, A, stop, A, stop, A.", "a"),
+            ("Stop, A stop, A. Stop all.", "abc"), ("Stop, A stop, A.", "a"),
+            ("Stop, A. Stop, A.", "a"), ("Stop, A. Stop, A. Stop all.", "abc"), ("Stop, agent A. Stop, agent A.", "a"),
+            ("A, stop. A, stop.", "a"), ("Agent A, stop. Agent A, stop.", "a"), ("Stop stop A", "a"),
+            ("Aを止めてください全部、止めて", "abc"), ("Aを停止して全部、停止", "abc"), ("Stop agent A stop, agent A. Stop all.", "abc"),
+            ("Aを止めて全部、止めて", "abc"), ("Stop A stop, A. Stop all.", "abc"), ("A、止めてA、止めて", "a"),
+            ("Aを止めてください全部止めて", "abc"), ("Aを停止して全部停止", "abc"),
+            ("Aを止めてくださいAを止めてください", "a"), ("A stop stop everything", "abc"),
+            ("Stop A stop A stop all", "abc"), ("Stop A stop A stop A", "a"),
+            ("Stop agent A stop agent A stop all", "abc"),
+            ("Aを止めてAを止めて", "a"), ("Stop A stop all", "abc"),
+            ("Aを止めて全部止めて", "abc"), ("A stop, A stop", "a"),
+        ]:
+            with self.subTest(phrase=phrase):
+                wall = Wall()
+                self.assertTrue(is_stop(phrase))
+                wall.route_voice(phrase)
+                self.assertEqual([k for k,w in wall.workers.items() if w.lane.cancel.is_set()], list(expected))
+                self.assertEqual(wall.barrier > wall.session, expected == "abc")
+
+    def test_manual_stop_replay_and_stale_display(self):
+        import io
+        import json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        initial = wall.generation
+
+        def post(text, sequence, generation, manual=True):
+            data = json.dumps(dict(text=text, defer=True, manual=manual, client="panel",
+                                   sequence=sequence, generation=generation)).encode()
+            request = Mock(path="/voice", headers={"Content-Length":str(len(data))}, rfile=io.BytesIO(data))
+            Handler.do_POST(request)
+            return request._json.call_args.args[0]
+
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            invalid = json.dumps(dict(text="stop all", generation=initial, client=chr(0xd800), sequence=1)).encode()
+            request = Mock(path="/voice", headers={"Content-Length":str(len(invalid))}, rfile=io.BytesIO(invalid))
+            Handler.do_POST(request)
+            request.send_error.assert_called_once_with(400)
+            json.dumps(wall.clock(), ensure_ascii=False).encode()
+            self.assertFalse(post("status", 1, initial)["stopped_all"])
+            self.assertFalse(post("stop A", 2, initial)["stopped_all"])
+            wall.route_voice("stop all")
+            wall.run_task("a", "report")
+            result = post("stop all", 3, initial)
+            self.assertTrue(result["stopped_all"])
+            self.assertEqual(result["stop_origin"], ("panel", 3))
+            self.assertFalse(post("stop all", 3, initial)["ok"])
+            self.assertTrue(post("stop all", 4, initial)["ok"])
+            self.assertTrue(post("stop all", 6, wall.generation, manual=False)["ok"])
+            wall.run_task("b", "calc")
+            self.assertFalse(post("stop all", 5, initial)["ok"])
+            self.assertFalse(wall.workers["b"].lane.cancel.is_set())
+            wall.route_voice("stop all")
+            wall.workers["a"].lane.busy.release()
+            self.assertTrue(post("report", 9, wall.generation)["ok"])
+            self.assertFalse(post("stop all", 8, initial)["ok"])
+            self.assertFalse(post("stop all", 8, wall.generation - 1, False)["ok"])
+            self.assertFalse(wall.workers["a"].lane.cancel.is_set())
+            wall.workers["a"].lane.busy.release()
+            wall.run_task("a", "report")
+            self.assertFalse(post("stop all", 8, initial)["ok"])
+
+    def test_initial_html_omits_stop_source(self):
+        import io
+        import subprocess
+        from agent_eyes.server import Handler
+        wall = Wall()
+        wall.stop_origin = ("private-client", 1)
+        request = Mock(path="/", wfile=io.BytesIO())
+        with patch("agent_eyes.server.WALL", wall):
+            Handler.do_GET(request)
+        page = request.wfile.getvalue().decode()
+        self.assertNotIn("private-client", page)
+        subprocess.run(["node", "--check"], input=page.split("<script>")[1].split("</script>")[0],
+                       text=True, check=True)

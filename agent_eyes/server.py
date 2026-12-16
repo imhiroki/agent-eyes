@@ -61,6 +61,8 @@ class Wall:
         self.decision = threading.Event()
         self.lock = threading.RLock()
         self.session = self.generation = self.barrier = time.time_ns() // 1000
+        self.stop_origin = None
+        self.stop_watermark = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -70,7 +72,8 @@ class Wall:
 
     def clock(self):
         with self.lock:
-            return {"session": self.session, "generation": self.generation, "barrier": self.barrier}
+            return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
+                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -176,6 +179,9 @@ class Wall:
                 self.generation += 1
                 if len(slots) == 3:
                     self.barrier = self.generation
+                    self.stop_origin = turn
+                    if turn:
+                        self.stop_watermark[turn[0]] = max(turn[1], self.stop_watermark.get(turn[0], -1))
                 elif stale(slots[0]):
                     start = self.started_by.get(slots[0])
                     if not (turn and start and start[0] == turn[0] and start[1] < turn[1]
@@ -334,29 +340,49 @@ def stop_target(text):
         if not re.fullmatch(r"[abc]を一時停止しないで、?全部止めて[。!]?", phrase):
             return None
         return "all"
-    phrase = re.sub(r"[,、]\s*please\b", " please", phrase)
-    phrase = re.sub(r"(?<=stop)[,、。.!?]\s*(?=(?:agent\s*)?[abc]\b)", " ", phrase)
-    phrase = re.sub(r"^((?:agent\s*|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?(?:を|は)?)[,、。.!?]\s*(?=stop\b|止めて|とめて|停止|ストップ)", r"\1 ", phrase)
+    phrase = re.sub(r"\b(?:and|then)\b", ";", phrase)
+    phrase = re.sub(r"\bplease\b", "", phrase)
+    phrase = re.sub(r"\s+", "", phrase)
+    phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
+    phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
+    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
+    compact = re.sub(r"[,、。.!?]+", "", re.sub(r"^(?:ok|okay|wait|status)[,、。.!?]+", "", phrase)).replace("stopallagents", "stopall")
+    if re.fullmatch(r"(?:stop(?:all|everything|(?:agent)?[abc]))+", compact):
+        phrase = compact
+    elif re.fullmatch(r"(?:(?:agent)?[abc]stop)+(?:stop(?:all|everything))?", compact):
+        phrase = compact
+    phrase = re.sub(r"(^|[;,、。.!?]|(?<=止めて)|(?<=停止)|(?<=とめて)|(?<=ストップ))((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
+    phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])(?:stop(?:all|everything|(?:agent)?[abc])){2,}",
+                    lambda match: re.sub(r"(?<=[abcgl])(?=stop)", ";", match[0]), phrase)
+    phrase = re.sub(r"(stop|止めて|とめて|停止|ストップ)(?=(?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?(?:stop|止めて|とめて|停止|ストップ))", r"\1;", phrase)
     targets = set()
-    for clause in re.split(r"[,、。.!?;]|\b(?:then|and)\b", phrase):
-        word = re.sub(r"\s+", "", clause).removeprefix("エージェント")
+    implicit = False
+    for clause in re.split(r"[,、。.!?;]", phrase):
+        word = clause.removeprefix("エージェント")
         for kana, key in (("エー", "a"), ("ビー", "b"), ("シー", "c")):
             if word.startswith(kana):
                 word = key + word[len(kana):]
         word = word.removeprefix("please").removesuffix("please")
+        if word.startswith("statusstop"):
+            word = word[len("status"):]
         if not word or word in ("wait", "okay", "ok", "ちょっと待って", "status", "状況は", "進捗は"):
             continue
         if re.fullmatch(r"(?:pause|resume)[abc]", word):
             targets.add("mixed")
             continue
         if re.fullmatch(r"(?:(?:please)?stop(?:all(?:agents)?|everything)?)+|(?:(?:全部|全員|すべて|全体|全)?を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?)+", word):
-            targets.add("all")
+            if re.search(r"all|everything|全|すべて", word):
+                targets.add("all")
+            else:
+                implicit = True
             continue
-        match = re.fullmatch(r"stop(?:agent)?([abc])|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?", word)
+        match = re.fullmatch(r"(?:stop)+(?:agent)?([abc])(?:stop)*|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?)+", word)
         if not match:
             return None
         targets.add(match[1] or match[2])
-    if "all" in targets:
+    if "all" in targets or (implicit and not targets.difference({"mixed"})):
         return "all"
     return targets.pop() if len(targets) == 1 and "mixed" not in targets else None
 
@@ -388,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path.startswith("/?"):
             labels = dict(STRINGS["en"], **STRINGS.get(LANG, {}))
             page = HTML.replace("@labels", json.dumps(labels)).replace("@lang", LANG)
-            page = page.replace("@clock", json.dumps(WALL.clock()))
+            page = page.replace("@clock", json.dumps(dict(WALL.clock(), stop_origin=None)))
             page = page.replace("@gain", str(float(os.getenv("AGENT_EYES_GAIN_DB", "-9.9"))))
             for key, value in labels.items():
                 if isinstance(value, str):
@@ -483,19 +509,29 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/voice":
             with WALL.lock:
                 captured = data.get("generation")
-                if data.get("manual") is True and stop_target(data["text"]) == "all":
-                    captured = WALL.generation
-                if type(captured) is not int or not WALL.barrier <= captured <= WALL.generation:
+                client, sequence_id = data.get("client"), data.get("sequence")
+                if client is not None and (not isinstance(client, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", client)):
+                    return self.send_error(400)
+                turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
+                if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
+                    return self._json({"ok": False, **WALL.clock()})
+                if turn and stop_target(data["text"]) == "all":
+                    if sequence_id <= WALL.stop_watermark.get(client, -1):
+                        return self._json({"ok": False, "reply": t("stale_stop"), **WALL.clock()})
+                    if data.get("manual") is True:
+                        captured = WALL.generation
+                if captured < WALL.barrier:
                     return self._json({"ok": False, **WALL.clock()})
                 before = WALL.generation
-                client, sequence_id = data.get("client"), data.get("sequence")
-                turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
                 reply = WALL._route(data["text"], data.get("decision_id"), captured, data.get("acknowledged"), turn)
                 if turn:
                     for slot, start in WALL.started_at.items():
                         if start > before:
                             WALL.started_by[slot] = turn
+                            WALL.stop_watermark[client] = max(sequence_id, WALL.stop_watermark.get(client, -1))
                 clock = WALL.clock()
+                clock["stopped_slot"] = next((s for s, v in WALL.stopped_at.items() if v > before), None)
+                clock["stopped_all"] = WALL.barrier > before
                 clock["applied"] = {slot: version for slot in WALL.workers
                                     if (version := max(WALL.started_at[slot], WALL.paused_at[slot])) > before}
             if data.get("defer"):
