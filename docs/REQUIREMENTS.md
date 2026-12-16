@@ -209,7 +209,7 @@ IDs FR-1 to FR-7 keep their meaning from the draft. FR-5 is now the core require
 
 - FR-1.1 Each agent MUST get its own workspace; agents MUST NOT share a display, browser profile or working folder.
 - FR-1.2 The workspace kinds `desktop` and `browser` MUST be served through the adapters in §5. `container` is future scope but the interface MUST NOT assume macOS.
-- FR-1.3 Each agent's files MUST live under `<data_dir>/agents/<agent_id>/`, and each browser profile under `<data_dir>/profiles/<agent_id>/`. `data_dir` is configurable and outside the repository.
+- FR-1.3 Each agent's files MUST live under `<data_dir>/agents/<agent_id>/`, and each browser profile under `<data_dir>/agents/<agent_id>/profile/`. `data_dir` is configurable and outside the repository.
 
 | AC | Check |
 | --- | --- |
@@ -333,7 +333,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 
 - FR-7.5 Isolate operator credentials and control endpoints from all agent workspaces.
 
-AC-7.5: Reject unauthenticated approval, swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries and allowlisted login and checkout requests. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
+AC-7.5: Reject unauthenticated requests to every Wall endpoint, including reads, frames, task commands, speech and approvals. Reject swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries and allowlisted login and checkout requests. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
 
 AC-7.6: Test each gated category with a fixture. Verify zero side effects before approval and after rejection, including ambiguous answers, expired IDs, changed targets and unclassified actions. Verify operator credentials are inaccessible to agents.
 
@@ -515,7 +515,7 @@ Setup: call open, locale `ja` for the primary recording and `en` for the English
 | # | User says (en / ja) | Expected |
 | --- | --- | --- |
 | 1 | "A, research X from the local materials and write a three-line summary in a text editor." | Spoken acknowledgement; tile A starts; A's pointer moves; viewpoints flow. |
-| 2 | "B, look up Y and fill in the contact form, but don't send it." | Spoken acknowledgement; tile B starts; two pointers move at the same time. |
+| 2 | "B, look up Y and fill in the local demo form and submit it through the approval gate." | Spoken acknowledgement; tile B starts; two pointers move at the same time. |
 | 3 | (User types in their own editor for 20 s) | No interference (NFR-1). |
 | 4 | "Where are you?" | Spoken status for A and B, one or two sentences each. |
 | 5 | (B reaches submit) | Request held; decision card; spoken: "B wants to send the form to … Approve?" |
@@ -546,9 +546,9 @@ Order matters; each milestone ends with its ACs passing.
 | M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. | Driver contract fixtures |
 | M2 | Browser lane: Chromium per agent, browser-use pinned, CDP screencast, pointer overlay, step hooks. | AC-1.2, browser pointer fixtures |
 | M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | AC-1.1, AC-1.3, AC-2.x, AC-3.x, AC-6.1, AC-9.1 |
-| M4 | Gate: CDP request interception, MCP-side classification, stuck detection, decision cards. | AC-7.x |
+| M4 | Gate: CDP request interception, MCP-side classification, stuck detection, decision cards. | Policy fixtures with simulated operator responses |
 | M5 | Voice call: capture, VAD, whisper.cpp, command router with grammars, speech queue, barge-in, Irodori HTTP adapter, fallbacks. | AC-5.x |
-| M6 | Wall: tiles, enlarge, takeover, transcript, cards, call controls, i18n. | AC-4.x, AC-8.x |
+| M6 | Wall: tiles, enlarge, takeover, transcript, cards, call controls, i18n. | AC-4.x, AC-7.x, AC-8.x |
 | M7 | `doctor`, `demo`, README, THIRD_PARTY_NOTICES, OSS_SELECTION, SECURITY, CONTRIBUTING, CHANGELOG; demo rehearsals and recording. | AC-10.1, §10.2 |
 
 The current keyword router, scripted workers and offline approval example cover only part of these milestones.
