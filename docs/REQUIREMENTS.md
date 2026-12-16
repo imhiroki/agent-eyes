@@ -322,7 +322,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
   - Desktop lane: the agent-eyes MCP server classifies each tool call before forwarding it to the driver. Hold unclassified actions for explicit approval. Deny if the target cannot be verified. A brain cannot grant approval. Without a network guard, deny actions that may transmit data. Approval cannot override denial.
   - Brain runtime: CLI brains run with every built-in tool disabled except the agent-eyes MCP tools; they MUST NOT have shell, file-write or network tools of their own.
 - FR-7.3 A decision card holds: agent, intended action, reason it was stopped (message key), the frame just before the action, and the options approve / reject / instruct / take over. It is spoken (FR-5.9) and shown on the Wall.
-- FR-7.4 Exempt only local read-only work, local drafts and explicitly allowed safe reads. Safe reads require a preapproved origin, method, path and query policy. All other requests follow FR-7.1.
+- FR-7.4 Exempt only local read-only work, local drafts and explicitly allowed safe reads. Safe reads require a preapproved origin, method, path and query policy. Apply denial first (FR-7.2), then mandatory holds (FR-7.1), then safe reads. Hold even an allowlisted GET during authentication or checkout.
 
 | AC | Check |
 | --- | --- |
@@ -333,7 +333,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 
 - FR-7.5 Isolate operator credentials and control endpoints from all agent workspaces.
 
-AC-7.5: Reject unauthenticated approval, swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
+AC-7.5: Reject unauthenticated approval, swapped spoken targets and attempts to override denial. Hold out-of-policy GET queries and allowlisted login and checkout requests. Verify dummy secrets never appear in logs. Check the 90-second timeout with stalled and progressing fixtures.
 
 AC-7.6: Test each gated category with a fixture. Verify zero side effects before approval and after rejection, including ambiguous answers, expired IDs, changed targets and unclassified actions. Verify operator credentials are inaccessible to agents.
 
@@ -502,7 +502,7 @@ Speculative start before the end of an utterance (the pipeline must allow it lat
 
 ### 9.3 Future scope
 
-Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser; tens of workspaces with templates and saved layouts; billing (§12, D5); mobile voice client; audit log and team safety policies; decision notifications to chat apps; speculative start.
+Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser; tens of workspaces with templates and saved layouts; mobile voice client; audit log and team safety policies; decision notifications to chat apps; speculative start.
 
 ---
 
@@ -510,11 +510,11 @@ Cloud workspaces (Linux containers, cloud Mac or Lume VMs) viewed from a browser
 
 ### 10.1 Scenario (target length 3 minutes)
 
-Setup: call open, locale `ja` for the primary recording and `en` for the English cut. Agent A: desktop lane, Claude model. Agent B: browser lane, OpenAI model via browser-use. B's form target is the local demo form site in `demo/`, so that nothing leaves the machine.
+Setup: call open, locale `ja` for the primary recording and `en` for the English cut. Agent A: desktop lane, Claude model. Agent B: browser lane, OpenAI model via browser-use. B's form target is the local demo form site in `demo/`, which keeps the form submission local. Model calls and research may use approved endpoints. Without a desktop driver, A uses an isolated local browser editor. Apply the same success criteria to both configurations.
 
 | # | User says (en / ja) | Expected |
 | --- | --- | --- |
-| 1 | "A, research X on the web and write a three-line summary in a text editor." | Spoken acknowledgement; tile A starts; A's pointer moves; viewpoints flow. |
+| 1 | "A, research X from the local materials and write a three-line summary in a text editor." | Spoken acknowledgement; tile A starts; A's pointer moves; viewpoints flow. |
 | 2 | "B, look up Y and fill in the contact form, but don't send it." | Spoken acknowledgement; tile B starts; two pointers move at the same time. |
 | 3 | (User types in their own editor for 20 s) | No interference (NFR-1). |
 | 4 | "Where are you?" | Spoken status for A and B, one or two sentences each. |
@@ -563,9 +563,8 @@ Status values: **Confirmed** (decided by the product owner), **Provisional** (ad
 | --- | --- | --- | --- | --- |
 | D1 | Engine for the prototype: timebox the desktop driver to 2 hours on the reference OS; if it works, demo one desktop-lane and one browser-lane agent; if not, two browser-lane agents. | Provisional (2026-12-16) | B: browser lane only from the start. C: two Lume macOS VMs (too heavy for 32 GB and 2 days). | Timebox fails, or an OS update breaks both drivers. |
 | D2 | Voice input: agent-eyes captures the microphone itself (hands-free call with VAD, push-to-talk as an option) and calls the installed recognizer read-only; existing voice services are not modified; text box as fallback. | Provisional (2026-12-16), strengthened by D11 | B: text or audio-file input only. C: hook into the existing listener (rejected: modifies a running service). | Two assistants answer the same utterance in practice, or mic sharing fails. |
-| D3 | Demo: two agents with different model vendors (Claude model, OpenAI model); one researches and drafts, one collects data and stops at a form submit for a spoken decision; progress question, stop and approval shown once each. | Provisional (2026-12-16); adjusted by D12 (lanes) | B: same model on both tiles. | Model access or cost changes. |
+| D3 | Demo: two agents with different model vendors (Claude model, OpenAI model); one reads local materials and drafts, one collects data and stops at a form submit for a spoken decision; progress question, stop and approval shown once each. | Provisional (2026-12-16); adjusted by D12 (lanes) | B: same model on both tiles. | Model access or cost changes. |
 | D4 | Publication: public repository under MIT with the upper layers only; voice assets, private paths and keys excluded; OS speech fallback. | Provisional (2026-12-16). The repository already exists as public, so option B (private first) no longer applies. | B: private until sanitized. | — |
-| D5 | Future pricing axis: bring-your-own-key plus a monthly fee per concurrent workspace slot; record both run time and tokens from the prototype on so token-inclusive plans remain possible. | Provisional (2026-12-16) | B: token-based usage pricing only. | Before any pricing work. |
 | D6 | Stack: Python core (browser-use and the desktop drivers' MCP clients are Python-friendly; the spike is Python), TypeScript Wall. | Provisional (2026-12-16) | All-TypeScript with Stagehand in the browser lane. | browser-use is replaced by Stagehand. |
 | D7 | English is canonical for code and docs; all user-facing text and voice phrases are locale catalogs; `en` default, `ja` shipped. Users and integrators outside Japan are the main audience. | Confirmed (2026-12-16) | — | — |
 | D8 | Name: agent-eyes for the repository, package, CLI and docs. | Confirmed (2026-12-16) | — | — |
@@ -579,7 +578,5 @@ Status values: **Confirmed** (decided by the product owner), **Provisional** (ad
 | ID | Item | Default until decided |
 | --- | --- | --- |
 | O1 | English voice for the `en` demo cut (Irodori targets Japanese). | OS speech synthesis. |
-| O2 | Whether to rewrite the public repository's history to remove the old name and local path from early commits. | Fix forward; no history rewrite. |
 | O3 | Contribution policy for outside pull requests (DCO or CLA). Needed to keep ownership of the code unambiguous. | Outside pull requests are not merged until decided. |
-| O4 | Name clearance for "agent-eyes" (other projects or marks with the same name). | Keep the name; check before any public launch. |
 | O5 | License of Irodori TTS and its model as used in the reference setup. | Not bundled; documented as a separately installed, optional engine. |

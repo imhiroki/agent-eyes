@@ -1,12 +1,14 @@
 # agent-eyes
 
+Follow parallel work on separate screens and control it by voice. See the [project concept](docs/concept.md) and [MIT license](LICENSE).
+
 [日本語](docs/i18n/ja/README.md) · [Requirements](docs/REQUIREMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 Start a call and say “start demo”. A writes a report while B runs a calculation. Ask “status”, “stop A” or “stop all”. The names on the tiles identify scripted workers. They do not imply live Claude or Codex sessions.
 
 ## Voice setup
 
-Install whisper.cpp and point `AGENT_EYES_MODEL` at a multilingual Whisper model. Start your existing Irodori service and set `AGENT_EYES_TTS_URL` to its local speak endpoint. It supplies the reference voice. Use headphones and allow microphone access in Chrome. The browser sends speech to the local server for transcription. Japanese uses Irodori with OS speech as fallback. English uses OS speech. Ending a call releases the microphone and leaves tasks running.
+Install whisper.cpp with `whisper-cli` on PATH and point `AGENT_EYES_MODEL` at a multilingual Whisper model. Start your existing Irodori service and set `AGENT_EYES_TTS_URL` to its local speak endpoint. This optional local integration accepts a JSON POST with `text`, `seed` (default 11) and `out`. The service supplies the voice and writes a WAV to that path on the same machine before returning. Use headphones and allow microphone access in Chrome. The browser sends speech to the local server for transcription. Japanese uses Irodori with OS speech as fallback. English uses OS speech. Ending a call releases the microphone and leaves tasks running.
 
 For Japanese, run `AGENT_EYES_LANG=ja AGENT_EYES_PORT=8766 ./run.sh` and open http://127.0.0.1:8766. Set `AGENT_EYES_PORT` to another free port if necessary. Keep both servers local. Generated speech is cached under `~/.cache/agent-eyes`.
 
@@ -22,7 +24,7 @@ dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
 
 ## Running it
 
-Use macOS on Apple Silicon with Python 3.9 or newer. The browser example uses Docker.
+Use Python 3.9 or newer. A and B require Agent Screen on Apple Silicon with macOS 15 or newer. Virtual displays share your login and provide no OS sandbox. C requires a dedicated Chromium instance. The example uses Docker.
 
 1. Install Agent Screen (for the virtual-display form)
    - Install the official DMG from https://github.com/Fanzzzd/agent-screen/releases into `/Applications`.

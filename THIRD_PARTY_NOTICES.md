@@ -3,7 +3,7 @@
 | Project | License | Role |
 | --- | --- | --- |
 | [Agent Screen](https://github.com/Fanzzzd/agent-screen) | MIT | Separate installation (v0.1.55 reference). Virtual displays and background input over MCP |
-| [cua-driver](https://github.com/trycua/cua) | MIT | Alternative behind an MCP adapter, not bundled |
+| [cua-driver](https://github.com/trycua/cua) | MIT | Planned MCP alternative. The adapter is not implemented. |
 | [browser-use](https://github.com/browser-use/browser-use) | MIT | Optional dependency 0.11.2. Local model client for browser observations |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | Local speech recognition via whisper-cli |
 | [pydantic-settings](https://github.com/pydantic/pydantic-settings) | MIT | Optional dependency 2.16.4 for local model settings |
