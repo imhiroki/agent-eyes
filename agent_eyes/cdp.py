@@ -95,6 +95,8 @@ class CdpClient:
         with urllib.request.urlopen(req, timeout=15) as r:
             target = json.loads(r.read())
         self.ws = _Ws(target["webSocketDebuggerUrl"])
+        self.ws.sock.settimeout(None)
+        self.closed = False
         self._id = 0
         self._pending = {}
         self._lock = threading.Lock()
@@ -106,23 +108,32 @@ class CdpClient:
             try:
                 msg = json.loads(self.ws.recv_text())
             except Exception:
+                with self._lock:
+                    self.closed = True
+                    for request in self._pending.values():
+                        request["event"].set()
                 return
-            mid = msg.get("id")
-            if mid in self._pending:
-                self._pending[mid]["msg"] = msg
-                self._pending[mid]["event"].set()
+            with self._lock:
+                request = self._pending.get(msg.get("id"))
+                if request:
+                    request["msg"] = msg
+                    request["event"].set()
 
     def call(self, method, params=None, timeout=30):
         with self._lock:
+            if self.closed:
+                raise CdpError("CDP disconnected")
             self._id += 1
             mid = self._id
             ev = threading.Event()
             self._pending[mid] = {"event": ev, "msg": None}
             self.ws.send_text(json.dumps(
                 {"id": mid, "method": method, "params": params or {}}))
-        if not ev.wait(timeout):
-            raise CdpError(f"timeout: {method}")
-        msg = self._pending.pop(mid)["msg"]
+        received = ev.wait(timeout)
+        with self._lock:
+            msg = self._pending.pop(mid)["msg"]
+        if not received or msg is None:
+            raise CdpError(f"timeout or disconnect: {method}")
         if "error" in msg:
             raise CdpError(str(msg["error"]))
         return msg.get("result", {})

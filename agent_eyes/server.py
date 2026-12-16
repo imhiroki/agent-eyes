@@ -1,15 +1,10 @@
-"""Agent Wall: the visible workspace.
-
-Tiles each agent's isolated environment (Agent Screen virtual display or a
-CDP-driven browser) side by side, draws a dedicated synthetic pointer per
-agent over its tile, streams each agent's one-line viewpoints, and offers a
-voice entry: text in (from the Saber voice pipeline or typed) is routed to
-a worker, and status lines are spoken back through the local Irodori TTS
-server (127.0.0.1:18950, the existing Saber voice stack).
-
-The user's own desktop, pointer and focus are never used.
-"""
+"""agent-eyes local call and workspace server."""
 import json
+import re
+import subprocess
+from pathlib import Path
+from .call import Cancelled, recognize
+from .strings import LANG, STRINGS, t
 import os
 import threading
 import time
@@ -18,28 +13,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .worker import Worker
 from .browser_worker import BrowserWorker
-from .strings import t
 
-TTS_URL = "http://127.0.0.1:18950/speak"
-WORK_DIR = os.path.expanduser("~/Workspace/agent-workspace-proto/work")
+TTS_URL = os.getenv("AGENT_EYES_TTS_URL")
+WORK_DIR = os.path.expanduser("~/.cache/agent-eyes")
 os.makedirs(WORK_DIR, exist_ok=True)
 
 EVENTS = []
+sequence = 0
 EVENTS_LOCK = threading.Lock()
 
 
 def emit(slot, kind, text):
+    global sequence
     with EVENTS_LOCK:
-        EVENTS.append({"t": time.strftime("%H:%M:%S"), "slot": slot,
+        sequence += 1
+        EVENTS.append({"id": sequence, "t": time.strftime("%H:%M:%S"), "slot": slot,
                        "kind": kind, "text": text})
         del EVENTS[:-200]
 
 
 def speak(text):
-    """Synthesise with Irodori via the existing Saber TTS server.
-    Returns the wav path on this machine, or None."""
-    out = os.path.join(WORK_DIR, f"say-{int(time.time() * 1000)}.wav")
-    body = json.dumps({"text": text, "out": out}).encode("utf-8")
+    if not TTS_URL:
+        return None
+    out = os.path.join(WORK_DIR, f"say-{time.time_ns()}.wav")
+    body = json.dumps({"text": text, "out": out, "seed": int(os.getenv("AGENT_EYES_SEED", "11"))}).encode("utf-8")
     req = urllib.request.Request(TTS_URL, data=body,
                                  headers={"Content-Type": "application/json"})
     try:
@@ -76,7 +73,7 @@ class Wall:
             w.status = "error"
 
     def route_voice(self, text):
-        """Tiny keyword router standing in for the Saber brain: spoken
+        """Demo keyword router: spoken
         instructions pick a worker and a task. Returns a spoken reply."""
         low = text.lower().replace(" ", "")
         if "計算" in low or "calc" in low or "compute" in low:
@@ -248,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get("AGENTWALL_PORT", "8765"))
+    port = int(os.environ.get("AGENT_EYES_PORT", "8766"))
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 

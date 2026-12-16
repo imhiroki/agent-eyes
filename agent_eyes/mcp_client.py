@@ -64,7 +64,7 @@ class McpClient:
     def notify(self, method, params=None):
         self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
-    def initialize(self, name="agent-wall"):
+    def initialize(self, name="agent-eyes"):
         result = self.request("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},

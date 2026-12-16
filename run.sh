@@ -1,4 +1,4 @@
 #!/bin/bash
-# Agent Wall — start the visible agent workspace (wall server).
+# agent-eyes — start the visible agent workspace (wall server).
 cd "$(dirname "$0")"
-exec python3 -m agentwall.server
+exec python3 -m agent_eyes.server
