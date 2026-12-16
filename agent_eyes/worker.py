@@ -9,6 +9,7 @@ Design rules (from the project brief):
   dedicated synthetic pointer (per-agent colour + name) over the tile.
 """
 import base64
+import json
 import threading
 import time
 
@@ -121,7 +122,12 @@ class Worker:
 
     def _launch(self, app, **options):
         result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
-        if "no_new_window" in result:
+        try:
+            reply = json.loads(result)
+            window_id = reply["window"]["windowId"]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise McpError(t("window_error")) from exc
+        if type(window_id) is not int or window_id <= 0 or reply.get("reason"):
             raise McpError(t("window_error"))
 
     def _task_report(self, payload):

@@ -20,7 +20,7 @@ class RuntimeTests(unittest.TestCase):
                 worker.client.call_tool.assert_called_once()
                 self.assertEqual(worker.client.call_tool.call_args.args[0], "launch_app")
 
-                worker.client.call_tool.return_value = ("ok", None)
+                worker.client.call_tool.return_value = ('{"window":{"windowId":12}}', None)
                 worker._launch("TextEdit")
                 run.assert_not_called()
 

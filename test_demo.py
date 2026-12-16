@@ -1,6 +1,6 @@
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent_eyes.server import Wall
 from agent_eyes.strings import STRINGS, t
@@ -38,9 +38,12 @@ class Demo(unittest.TestCase):
     def test_decision(self):
         c = self.wall.workers["c"]
         c.status = "waiting"
-        self.wall.route_voice("はい。")
+        self.wall.decision_id = "current"
+        self.wall.route_voice("はい。", "old")
+        self.assertFalse(self.wall.decision.is_set())
+        self.wall.route_voice("はい。", "current")
         self.assertTrue(self.wall.decision.is_set())
-        self.wall.route_voice("いいえ")
+        self.wall.route_voice("いいえ", "current")
         self.assertTrue(c.lane.cancel.is_set())
         self.assertFalse(self.wall.workers["a"].lane.cancel.is_set())
 
@@ -72,16 +75,25 @@ class Demo(unittest.TestCase):
         self.assertEqual(self.wall.route_voice("stop D"), t("clarify"))
         self.assertFalse(any(w.lane.cancel.is_set() for w in self.wall.workers.values()))
 
-    def test_browser_input(self):
-        for answer in ("approve", "reject", "stop C"):
+    @patch.dict("os.environ", AGENT_EYES_LLM="")
+    @patch("agent_eyes.server.emit")
+    def test_browser_input(self, emit):
+        for answer in ("approve", "reject", "stop C", "changed"):
             wall = Wall()
             worker = wall.workers["c"]
             worker.client = Mock()
             worker.lane.wait = lambda seconds=0: type(worker.lane).wait(worker.lane)
-            worker.client.call.return_value = {"result": {"value": {"x": 1, "y": 2}}}
+            worker.client.closed = False
+
+            def respond(method, params):
+                expression = params.get("expression", "")
+                value = answer != "changed" if "elementFromPoint" in expression else {"x": 1, "y": 2}
+                return {"result": {"value": value}}
+
+            worker.client.call.side_effect = respond
             worker.screenshot = Mock()
             waiting = threading.Event()
-            worker.screenshot.side_effect = waiting.set
+            emit.side_effect = lambda slot, kind, text: waiting.set() if kind == "decision" else None
             wall.route_voice("approval demo")
             self.assertTrue(waiting.wait(1))
             def presses():
@@ -89,9 +101,11 @@ class Demo(unittest.TestCase):
                            call.args[1]["type"] == "mousePressed"
                            for call in worker.client.call.call_args_list)
             self.assertEqual(presses(), 0)
-            wall.route_voice(answer)
+            self.assertEqual(worker.status, "waiting")
+            wall.route_voice("approve" if answer == "changed" else answer, wall.decision_id)
             self.assertTrue(worker.lane.busy.acquire(timeout=1))
             self.assertEqual(presses(), int(answer == "approve"))
+            self.assertEqual(worker.status, {"approve": "done", "changed": "error"}.get(answer, "stopped"))
 
     def test_fixed_tasks(self):
         from agent_eyes.server import valid_task
@@ -130,3 +144,28 @@ class Demo(unittest.TestCase):
             wall = Wall()
             wall.route_voice(phrase)
             self.assertTrue(all(worker.lane.cancel.is_set() for worker in wall.workers.values()))
+
+    def test_negated_actions(self):
+        self.wall.run_task = Mock()
+        for text in ("全部停止、しなくていい", "Don't, stop all.", "No demo, please.", "デモはやめて"):
+            self.wall.route_voice(text)
+        self.wall.run_task.assert_not_called()
+        self.assertFalse(any(w.lane.cancel.is_set() for w in self.wall.workers.values()))
+
+    def test_window_ownership(self):
+        worker = self.wall.workers["a"]
+        worker.client = Mock()
+        for reply in ('{"window":null}', '{"window":{"windowId":8},"reason":"recovered"}', 'invalid'):
+            worker.client.call_tool.return_value = (reply, None)
+            with self.assertRaises(McpError):
+                worker._launch("TextEdit")
+
+    def test_pause_at_completion(self):
+        worker = self.wall.workers["a"]
+        def finish(*args):
+            worker.lane.paused.set()
+            worker.status = "done"
+        worker.run_task = finish
+        self.wall.run_task("a", "report")
+        self.assertTrue(worker.lane.busy.acquire(timeout=1))
+        self.assertEqual(worker.status, "done")

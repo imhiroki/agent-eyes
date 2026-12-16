@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from .cdp import CdpClient, CdpError
 from .strings import t, LANG
-from .call import Lane
+from .call import Cancelled, Lane
 
 CURSOR_JS = """
 (() => {
@@ -50,14 +50,19 @@ class BrowserWorker:
         self.viewport = {"width": 1280, "height": 800}
 
     def start(self):
-        self.client = CdpClient(self.cdp_base)
-        self.client.call("Network.enable")
-        self.client.call("Network.setBlockedURLs", {"urls": ["http://*", "https://*", "ws://*", "wss://*"]})
-        self.client.call("Page.enable")
-        self.client.call("Runtime.enable")
-        self.client.call("Emulation.setDeviceMetricsOverride", {
-            "width": self.viewport["width"], "height": self.viewport["height"],
-            "deviceScaleFactor": 1, "mobile": False})
+        client = CdpClient(self.cdp_base)
+        try:
+            client.call("Network.enable")
+            client.call("Network.setBlockedURLs", {"urls": ["http://*", "https://*", "ws://*", "wss://*"]})
+            client.call("Page.enable")
+            client.call("Runtime.enable")
+            client.call("Emulation.setDeviceMetricsOverride", {
+                "width": self.viewport["width"], "height": self.viewport["height"],
+                "deviceScaleFactor": 1, "mobile": False})
+        except Exception:
+            client.close()
+            raise
+        self.client = client
         self.status = "ready"
         self.emit(self.slot, "view", t("browser_ready"))
 
@@ -84,14 +89,18 @@ class BrowserWorker:
 
     def _click(self, x, y):
         self._move_cursor(x, y)
-        self.lane.wait()
-        valid = self.client.call("Runtime.evaluate", {
-            "expression": f"window.approvedTarget === document.elementFromPoint({x},{y}) && "
-                          "window.approvedTarget.outerHTML === window.approvedMarkup && "
-                          "location.href === window.approvedPage", "returnByValue": True})
-        if not valid["result"]["value"]:
-            raise CdpError("Approval target changed")
-        self.lane.wait()
+        while True:
+            self.lane.wait()
+            valid = self.client.call("Runtime.evaluate", {
+                "expression": f"window.approvedTarget === document.elementFromPoint({x},{y}) && "
+                              "window.approvedTarget.outerHTML === window.approvedMarkup && "
+                              "location.href === window.approvedPage", "returnByValue": True})
+            if not valid["result"]["value"]:
+                raise CdpError("Approval target changed")
+            if not self.lane.paused.is_set():
+                if self.lane.cancel.is_set():
+                    raise Cancelled()
+                break
         for t in ("mousePressed", "mouseReleased"):
             self.client.call("Input.dispatchMouseEvent", {
                 "type": t, "x": x, "y": y, "button": "left", "clickCount": 1})
@@ -109,7 +118,7 @@ class BrowserWorker:
 
     # -- demo task --------------------------------------------------------
     def run_task(self, kind, payload=None):
-        if self.client is None:
+        if self.client is None or self.client.closed:
             self.start()
         self.status = "working"
         try:

@@ -1,6 +1,7 @@
 """agent-eyes local call and workspace server."""
 import json
 import re
+import secrets
 import subprocess
 from pathlib import Path
 from .call import Cancelled, recognize
@@ -36,10 +37,10 @@ def speak(text):
     if not TTS_URL:
         return None
     out = os.path.join(WORK_DIR, f"say-{time.time_ns()}.wav")
-    body = json.dumps({"text": text, "out": out, "seed": int(os.getenv("AGENT_EYES_SEED", "11"))}).encode("utf-8")
-    req = urllib.request.Request(TTS_URL, data=body,
-                                 headers={"Content-Type": "application/json"})
     try:
+        body = json.dumps({"text": text, "out": out, "seed": int(os.getenv("AGENT_EYES_SEED", "11"))}).encode("utf-8")
+        req = urllib.request.Request(TTS_URL, data=body,
+                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as resp:
             resp.read()
         return out if os.path.exists(out) else None
@@ -56,11 +57,13 @@ class Wall:
         }
 
         self.decision = threading.Event()
+        self.decision_id = None
         self.workers["c"].confirm = self.confirm
 
     def confirm(self):
         worker = self.workers["c"]
         self.decision.clear()
+        self.decision_id = secrets.token_hex(12)
         worker.status = "waiting"
         emit("c", "decision", t("decision"))
         while not self.decision.wait(.1):
@@ -82,7 +85,8 @@ class Wall:
         try:
             w.lane.wait()
             w.run_task(kind, payload)
-            w.lane.wait()
+            if w.lane.cancel.is_set():
+                raise Cancelled()
         except Cancelled:
             w.status = "stopped"
         except Exception as exc:
@@ -95,7 +99,7 @@ class Wall:
             emit(w.slot, "result", summary if w.status == "done" and summary else t(w.status))
             w.lane.busy.release()
 
-    def route_voice(self, text):
+    def route_voice(self, text, decision_id=None):
         low = text.lower().replace(" ", "").strip(".。!?？、")
         for name, letter in (("エー", "a"), ("ビー", "b"), ("シー", "c")):
             if low.startswith(name):
@@ -105,6 +109,8 @@ class Wall:
         # Whisper may insert punctuation between a verb and its negation.
         normalized = re.sub(r"[,、。.!?？;\s]+(?=ほしくない|欲しくない|するな|しない|ないで)", "", text.lower())
         normalized = re.sub(r"ないで(?=全部|全員|すべて|全体|全停止)", "ないで、", normalized)
+        normalized = re.sub(r"(don['’]t|do not|never)[,、。.!?？;]+", r"\1 ", normalized)
+        normalized = re.sub(r"[,、。.!?？;\s]+(?=しなく|なくて)", "", normalized)
         clauses = re.split(r"[,、。.!?？;]|\b(?:and|but|then)\b", normalized)
         negative = re.compile(r"ない|なくて|[るす]な|ずに|ぬよう|\b(?:not|never|don['’]t)\b")
         for clause in clauses:
@@ -121,7 +127,12 @@ class Wall:
         match = re.fullmatch(r"(?:stop|pause|resume|status|howis|agent)?(?:agent)?([abc])(?:doing|の方|の作業|を|だけ|は|の|止めて|とめて|停止|再開|一時停止|して|ください|進捗|状況|どこまで|stop|pause|resume)*", low)
         if match:
             slots = [match[1]]
-        if self.workers["c"].status == "waiting" and low in ("no", "reject", "いいえ", "却下"):
+        if low in ("no", "reject", "いいえ", "却下", "yes", "approve", "はい", "承認"):
+            if not decision_id or decision_id != self.decision_id or self.workers["c"].status != "waiting":
+                return t("clarify")
+            if low in ("yes", "approve", "はい", "承認"):
+                self.decision.set()
+                return t("approved")
             low, slots = "stopc", ["c"]
             match = True
         control = low.replace("一時停止", "pause")
@@ -132,17 +143,16 @@ class Wall:
                 for slot in slots:
                     self.workers[slot].lane.cancel.set()
                 return " ".join(slots).upper() + " " + t("stopped")
-        if self.workers["c"].status == "waiting":
-            if low.strip(".。!") in ("yes", "approve", "はい", "承認"):
-                self.decision.set()
-                return t("approved")
         for verb, key in (("pause", "paused"), ("一時停止", "paused"),
                           ("resume", "working"), ("再開", "working")):
             if verb in low:
                 for slot in slots:
                     worker = self.workers[slot]
-                    if worker.status == "waiting" and key == "working":
-                        worker.lane.paused.clear()
+                    if worker.status == "waiting":
+                        if key == "paused":
+                            worker.lane.paused.set()
+                        else:
+                            worker.lane.paused.clear()
                     elif worker.status in ("working", "paused"):
                         if key == "paused":
                             worker.lane.paused.set()
@@ -156,9 +166,9 @@ class Wall:
             return ". ".join(slot.upper() + " " + (latest.get(slot, t("working"))
                              if self.workers[slot].status == "working"
                              else t(self.workers[slot].status)) for slot in slots)
-        if "approvaldemo" in low or "承認デモ" in low:
+        if low in ("approvaldemo", "承認デモ", "承認デモ開始"):
             return t("voice_reply_browse") if self.run_task("c", "browse") else t("busy")
-        if "demo" in low or "デモ" in low:
+        if low in ("demo", "startdemo", "デモ開始", "デモを開始", "デモ"):
             results = [self.run_task("a", "report"), self.run_task("b", "calc")]
             return t("started" if all(results) else "busy")
         for slot, kind, words in [
@@ -199,18 +209,18 @@ HTML = r"""<!doctype html>
 <div class="sub">@hint</div>
 <div class="bar">
   <button id="phone" style="background:#126545">@call</button>
-  <button onclick="command('stop')">@stop</button>
+  <button onclick="window.command('stop')">@stop</button>
   <input id="cmd" placeholder="@entry">
-  <button onclick="command(document.getElementById('cmd').value)">@send</button>
-  <button onclick="command('report')">A · @report</button>
-  <button onclick="command('calc')">B · @calc</button>
-  <button onclick="command('browser')">C · @browse</button>
-  <button onclick="command('demo')">@demo</button>
+  <button onclick="window.command(document.getElementById('cmd').value)">@send</button>
+  <button onclick="window.command('report')">A · @report</button>
+  <button onclick="window.command('calc')">B · @calc</button>
+  <button onclick="window.command('browser')">C · @browse</button>
+  <button onclick="window.command('demo')">@demo</button>
 </div>
 <output id="reply"></output><details><summary>@transcript</summary><div id="history"></div></details>
 <aside id="decision" hidden>@decision
-<button onclick="command('approve')">@approve</button>
-<button onclick="command('reject')">@reject</button>
+<button onclick="window.command('approve')">@approve</button>
+<button onclick="window.command('reject')">@reject</button>
 </aside>
 <div class="grid" id="grid"></div>
 <h3>@log</h3>
@@ -231,7 +241,8 @@ for (const [slot, info] of Object.entries(SLOTS)) {
 @script
 async function refresh(){
   const s = await (await fetch('/status')).json();
-  document.querySelector('#decision').hidden = s.workers.c.status !== 'waiting';
+  activeDecision = s.decision_id;
+  document.querySelector('#decision').hidden = !activeDecision;
   for (const [slot,w] of Object.entries(s.workers)){
     document.getElementById('img-'+slot).src = '/shot/'+slot+'.png?'+Date.now();
     document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
@@ -320,7 +331,8 @@ class Handler(BaseHTTPRequestHandler):
                 last = [e["text"] for e in evs if e["slot"] == slot]
                 workers[slot] = {"status": w.status, "pointer": w.pointer,
                                  "last_view": last[-1] if last else ""}
-            self._json({"workers": workers, "events": evs})
+            decision_id = WALL.decision_id if workers["c"]["status"] == "waiting" else None
+            self._json({"workers": workers, "events": evs, "decision_id": decision_id})
         elif self.path == "/events":
             with EVENTS_LOCK:
                 self._json({"events": list(EVENTS)})
@@ -347,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             self._json({"ok": WALL.run_task(data["slot"], data["kind"])})
         elif self.path == "/voice":
-            reply = WALL.route_voice(data.get("text", ""))
+            reply = WALL.route_voice(data.get("text", ""), data.get("decision_id"))
             if data.get("defer"):
                 return self._json({"ok": True, "reply": reply})
             wav = speak(reply)

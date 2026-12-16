@@ -3,7 +3,7 @@ const reply = document.querySelector('#reply');
 let context, stream, playing, epoch = 0, last = 0, queue = Promise.resolve();
 let listening = false, speaking = false, recognizing = 0;
 let recognition = Promise.resolve();
-let stopGeneration = 0;
+let stopGeneration = 0, activeDecision = null;
 const pendingSpeech = new Map();
 
 async function post(path, body) {
@@ -68,15 +68,17 @@ function say(text, id) {
     });
   });
 }
-async function command(text, capturedGeneration) {
-  if (capturedGeneration === undefined && text.trim().toLowerCase() === 'stop') stopGeneration++;
+async function command(text, capturedGeneration, decision = activeDecision) {
+  const normalized = text.trim().replace(/[,、。.!?？]/g, '').replace(/\s+/g, '');
+  const stopAll = /^(?:(?:please)?stop(?:all|everything)?(?:please)?|(?:全体|全員|全部|すべて|全)?を?(?:停止|とめて|止めて|ストップ)(?:して)?(?:ください)?)$/i;
+  if (capturedGeneration === undefined && stopAll.test(normalized)) stopGeneration++;
   if (!text.trim()) return;
   context ||= new AudioContext({sampleRate:16000});
   await context.resume();
   if (capturedGeneration !== undefined && capturedGeneration !== stopGeneration) return;
   interrupt();
   const turn = epoch;
-  const result = await post('/voice', JSON.stringify({text, defer:true}));
+  const result = await post('/voice', JSON.stringify({text, defer:true, decision_id:decision}));
   if (turn !== epoch) return;
   reply.textContent = result.reply;
   say(result.reply);
@@ -110,6 +112,9 @@ function showEvents(events) {
 }
 function hangup() {
   listening = speaking = false;
+  recognition = Promise.resolve();
+  recognizing = 0;
+  stopGeneration++;
   pendingSpeech.clear();
   interrupt();
   stream?.getTracks().forEach(track => track.stop());
@@ -127,7 +132,7 @@ phone.onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
     const input = context.createMediaStreamSource(stream);
     const processor = context.createScriptProcessor(1024, 1, 1);
-    let chunks = [], quiet = 0, generation;
+    let chunks = [], quiet = 0, generation, decision;
     processor.onaudioprocess = async event => {
       if (!listening) return;
       const samples = event.inputBuffer.getChannelData(0);
@@ -135,6 +140,7 @@ phone.onclick = async () => {
       if (!loud && !speaking) return;
       if (!speaking) {
         generation = stopGeneration;
+        decision = activeDecision;
         interrupt();
       }
       speaking = true;
@@ -144,16 +150,16 @@ phone.onclick = async () => {
       const audio = new Blob(chunks);
       chunks = [];
       speaking = false;
-      const session = stream, captured = generation;
+      const session = stream, captured = generation, target = decision;
       recognizing++;
       const response = post('/listen', audio).catch(() => null);
       recognition = recognition.then(async () => {
         const result = await response;
         if (stream !== session || !listening || captured !== stopGeneration) return;
         if (!result) throw Error('Whisper');
-        await command(result.text, captured);
+        await command(result.text, captured, target);
       }).catch(() => { reply.textContent = labels.failed; })
-        .finally(() => { recognizing--; });
+        .finally(() => { if (stream === session) recognizing--; });
     };
     input.connect(processor);
     processor.connect(context.destination);
