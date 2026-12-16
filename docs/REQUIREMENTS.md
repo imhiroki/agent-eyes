@@ -358,7 +358,7 @@ AC-7.6: Test each gated category with a fixture. Verify zero side effects before
 
 | AC | Check |
 | --- | --- |
-| AC-9.1 | For each rehearsal, verify three distinct run IDs with positive run times. A stops once and completes once. B completes once. Compare reported token counts with provider receipts where available. |
+| AC-9.1 | For each rehearsal, verify three distinct run IDs with positive run times. A stops once and completes once. B completes once. Require positive token counts for API-backed runs. Compare reported token counts with provider receipts where available. |
 
 ### 6.10 FR-10 Configuration and setup (new)
 

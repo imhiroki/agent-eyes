@@ -12,15 +12,15 @@ async function post(path, body) {
   if (!response.ok) throw Error(path);
   return response.json();
 }
-function interrupt() {
+function interrupt(keepResults = false) {
   epoch++;
   playing?.stop();
   window.speechSynthesis?.cancel();
   playing = null;
   queue = Promise.resolve();
   for (const event of pendingSpeech.values()) {
-    if (event.started && event.kind !== 'decision') pendingSpeech.delete(event.id);
-    else event.queued = false;
+    if (event.started && event.kind !== 'decision' && !(keepResults && event.kind === 'result')) pendingSpeech.delete(event.id);
+    else event.started = event.queued = false;
   }
 }
 function record(text) {
@@ -96,13 +96,14 @@ function say(text, id) {
 }
 const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
 let client = newClient();
-let sequence = 0;
+let sequence = 0, awaitingReply = null;
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
+    awaitingReply = null;
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
@@ -114,6 +115,8 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
   interrupt();
   const turn = epoch;
+  const caller = client;
+  awaitingReply = number;
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
@@ -122,10 +125,11 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     if (!payload.manual && decision !== activeDecision) payload.decision_id = null;
     const result = await post('/voice', JSON.stringify(payload));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
-    const current = turn === epoch;
+    const current = turn === epoch || (result.stopped_all && caller === client && number === sequence);
     observeGeneration(result);
     if (!current || result.generation < clock.generation) return;
     if (!result.ok) { reply.textContent = labels.failed; return; }
+    if (result.stopped_all && turn !== epoch && !speaking) interrupt(true);
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
@@ -134,6 +138,8 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     if (!speaking && playback === epoch) say(result.reply);
   } catch {
     reply.textContent = labels.failed;
+  } finally {
+    if (awaitingReply === number) awaitingReply = null;
   }
 }
 function showEvents(events) {
@@ -143,7 +149,7 @@ function showEvents(events) {
     row.textContent = event.t + ' · ' + SLOTS[event.slot].name + ' · ' + event.text;
     return row;
   }));
-  if (listening && (speaking || recognizing)) return;
+  if (listening && (speaking || recognizing || awaitingReply !== null)) return;
   const pending = events.filter(event => event.id > last);
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
@@ -173,6 +179,7 @@ function showEvents(events) {
   }
 }
 function hangup() {
+  awaitingReply = null;
   acknowledged = {};
   failedDecision = spokenDecision = null;
   client = newClient();

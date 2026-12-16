@@ -210,3 +210,67 @@ test('stop during capture discards the old buffer without blocking announcements
   assert.equal(recognitions.length, 0);
   assert.equal(vm.runInNewContext('recognizing', runtime), 0);
 });
+
+test('a status update before the stop response still allows one acknowledgement', async () => {
+  const {runtime} = await utterances(0);
+  const spoken = [];
+  runtime.say = text => spoken.push(text);
+  let finish;
+  runtime.fetch = () => new Promise(resolve => { finish = resolve; });
+  const stop = runtime.command('stop all');
+  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped'};
+  runtime.observeGeneration(result);
+  finish({ok:true, json:async () => result});
+  await stop;
+  assert.deepEqual(spoken, ['Stopped']);
+});
+
+test('voice replies include only a heard, unchanged decision', async () => {
+  for (const mode of ['heard', 'interrupted', 'replaced']) {
+    const {runtime, recognitions, processor} = await utterances(0);
+    vm.runInNewContext("activeDecision = 'request'", runtime);
+    if (mode !== 'interrupted') vm.runInNewContext("spokenDecision = 'request'", runtime);
+    for (let j=0; j<12; j++) {
+      await processor.onaudioprocess({inputBuffer:{getChannelData:()=>[j ? 0 : 1]}});
+    }
+    if (mode === 'replaced') vm.runInNewContext("activeDecision = 'replacement'", runtime);
+    const requests = [];
+    runtime.fetch = async (path, {body}) => {
+      if (path === '/voice') requests.push(JSON.parse(body));
+      return {ok:false};
+    };
+    recognitions[0]('yes');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests[0].decision_id, mode === 'heard' ? 'request' : null);
+  }
+});
+
+test('a remote stop releases the old reply queue for new decisions', async () => {
+  const {runtime} = await utterances(0);
+  const messages = [];
+  runtime.document.querySelector = () => ({replaceChildren() {}, prepend() {}});
+  runtime.labels.decision = 'Approve?';
+  runtime.say = message => messages.push(message);
+  runtime.fetch = () => new Promise(() => {});
+  runtime.command('status');
+  runtime.observeGeneration({session:0, generation:1, barrier:1});
+  vm.runInNewContext("activeDecision = 'new'; showEvents([])", runtime);
+  assert.deepEqual(messages, ['C. Approve?']);
+});
+
+test('an acknowledgement preempting a result keeps the result available', async () => {
+  const {runtime} = await utterances(0);
+  runtime.document.querySelector = () => ({replaceChildren() {}});
+  const spoken = [];
+  runtime.say = text => spoken.push(text);
+  let finish;
+  runtime.fetch = () => new Promise(resolve => { finish = resolve; });
+  const stop = runtime.command('stop all');
+  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped'};
+  runtime.observeGeneration(result);
+  vm.runInNewContext("pendingSpeech.set(2, {id:2, slot:'b', kind:'result', text:'Done', queued:true, started:true})", runtime);
+  finish({ok:true, json:async () => result});
+  await stop;
+  runtime.showEvents([]);
+  assert.deepEqual(spoken, ['Stopped', 'B. Done']);
+});

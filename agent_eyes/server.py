@@ -334,29 +334,39 @@ def stop_target(text):
         if not re.fullmatch(r"[abc]を一時停止しないで、?全部止めて[。!]?", phrase):
             return None
         return "all"
-    phrase = re.sub(r"[,、]\s*please\b", " please", phrase)
-    phrase = re.sub(r"(?<=stop)[,、。.!?]\s*(?=(?:agent\s*)?[abc]\b)", " ", phrase)
-    phrase = re.sub(r"^((?:agent\s*|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?(?:を|は)?)[,、。.!?]\s*(?=stop\b|止めて|とめて|停止|ストップ)", r"\1 ", phrase)
+    phrase = re.sub(r"\b(?:and|then)\b", ",", phrase)
+    phrase = re.sub(r"\bplease\b", "", phrase)
+    phrase = re.sub(r"(?<=stop)\s*[,、。.!?]+\s*(?=(?:agent\s*)?[abc]\b|all\b|everything\b)", " ", phrase)
+    phrase = re.sub(r"\s+", "", phrase)
+    phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
+    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=(?:agent)?[abc](?![a-z])|all|everything)", "", phrase)
+    phrase = re.sub(r"(^|[,、。.!?])((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
     targets = set()
-    for clause in re.split(r"[,、。.!?;]|\b(?:then|and)\b", phrase):
-        word = re.sub(r"\s+", "", clause).removeprefix("エージェント")
+    implicit = False
+    for clause in re.split(r"[,、。.!?;]", phrase):
+        word = clause.removeprefix("エージェント")
         for kana, key in (("エー", "a"), ("ビー", "b"), ("シー", "c")):
             if word.startswith(kana):
                 word = key + word[len(kana):]
         word = word.removeprefix("please").removesuffix("please")
+        if word.startswith("statusstop"):
+            word = word[len("status"):]
         if not word or word in ("wait", "okay", "ok", "ちょっと待って", "status", "状況は", "進捗は"):
             continue
         if re.fullmatch(r"(?:pause|resume)[abc]", word):
             targets.add("mixed")
             continue
         if re.fullmatch(r"(?:(?:please)?stop(?:all(?:agents)?|everything)?)+|(?:(?:全部|全員|すべて|全体|全)?を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?)+", word):
-            targets.add("all")
+            if re.search(r"all|everything|全|すべて", word):
+                targets.add("all")
+            else:
+                implicit = True
             continue
-        match = re.fullmatch(r"stop(?:agent)?([abc])|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?", word)
+        match = re.fullmatch(r"stop(?:agent)?([abc])(?:stop)*|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?)+", word)
         if not match:
             return None
         targets.add(match[1] or match[2])
-    if "all" in targets:
+    if "all" in targets or (implicit and not targets.difference({"mixed"})):
         return "all"
     return targets.pop() if len(targets) == 1 and "mixed" not in targets else None
 
@@ -483,8 +493,6 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/voice":
             with WALL.lock:
                 captured = data.get("generation")
-                if data.get("manual") is True and stop_target(data["text"]) == "all":
-                    captured = WALL.generation
                 if type(captured) is not int or not WALL.barrier <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})
                 before = WALL.generation
@@ -496,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                         if start > before:
                             WALL.started_by[slot] = turn
                 clock = WALL.clock()
+                clock["stopped_all"] = WALL.barrier > before
                 clock["applied"] = {slot: version for slot in WALL.workers
                                     if (version := max(WALL.started_at[slot], WALL.paused_at[slot])) > before}
             if data.get("defer"):

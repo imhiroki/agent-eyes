@@ -154,7 +154,9 @@ class GuardTests(unittest.TestCase):
 
     def test_urgent_routing_uses_the_same_stop_scope(self):
         from agent_eyes.server import is_stop
-        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
+        for phrase, scope in (("全停止。状況は？", "abc"), ("Stop all stop all", "abc"), ("Stop A. Please stop A.", "a"),
+                              ("Stop A. Please stop all.", "abc"), ("Stop, A, please.", "a"),
+                              ("Stop, agent B please.", "b"), ("pause B and stop", "abc"), ("Stop, A.", "a"), ("A。止めて。", "a"),
                               ("全部、止めて", "abc"), ("全員、停止", "abc"), ("Aだけ、止めて", "a"),
                               ("Aの作業を、止めて", "a"), ("Agent A, stop", "a"), ("Aの方は止めて", "a"), ("全部止めて全部止めて", "abc"),
                               ("Stop all! Stop!", "abc"), ("ちょっと待って、全部止めて", "abc"),
@@ -226,3 +228,39 @@ class GuardTests(unittest.TestCase):
             post("stop A", "caller", 3)
             self.assertTrue(a.lane.cancel.is_set())
             self.assertFalse(b.lane.cancel.is_set())
+
+    def test_repetition_does_not_expand_a_stop_to_other_workers(self):
+        from agent_eyes.server import is_stop
+        for phrase in ("Aだけ止めて、止めて。", "Stop A, stop!", "Aを止めて止めて", "stop A stop",
+                       "A stop stop", "A だけ、止めて", "Aを止めて、ください。"):
+            with self.subTest(phrase=phrase):
+                wall = Wall()
+                wall.decision_id = "still waiting"
+                wall.workers["c"].status = "waiting"
+                wall.workers["b"].status = "working"
+                self.assertTrue(is_stop(phrase))
+                wall.route_voice(phrase)
+                self.assertEqual([key for key,w in wall.workers.items() if w.lane.cancel.is_set()], ["a"])
+                self.assertEqual(wall.decision_id, "still waiting")
+                self.assertEqual(wall.barrier, wall.session)
+        for phrase in ("Stop, all!", "Stop. Everything.", "status stop all", "Aを止めて、全部止めて"):
+            wall = Wall()
+            self.assertTrue(is_stop(phrase))
+            wall.route_voice(phrase)
+            self.assertTrue(all(w.lane.cancel.is_set() for w in wall.workers.values()))
+
+    def test_replayed_manual_stop_cannot_cancel_a_new_task(self):
+        import io
+        import json
+        from agent_eyes.server import Handler
+        wall = Wall()
+        data = json.dumps(dict(text="stop all", defer=True, manual=True, generation=wall.generation)).encode()
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            request = Mock(path="/voice", headers={"Content-Length":str(len(data))})
+            request.rfile = io.BytesIO(data)
+            Handler.do_POST(request)
+            self.assertTrue(wall.workers["a"].lane.cancel.is_set())
+            wall.run_task("a", "report")
+            request.rfile = io.BytesIO(data)
+            Handler.do_POST(request)
+            self.assertFalse(wall.workers["a"].lane.cancel.is_set())
