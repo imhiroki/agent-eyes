@@ -30,6 +30,7 @@ class Lane:
     def __init__(self):
         self.cancel = threading.Event()
         self.paused = threading.Event()
+        self.revision = 0
         self.busy = threading.Lock()
 
     def wait(self, seconds=0):
