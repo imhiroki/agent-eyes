@@ -20,7 +20,7 @@ class RuntimeTests(unittest.TestCase):
                 worker.client.call_tool.assert_called_once()
                 self.assertEqual(worker.client.call_tool.call_args.args[0], "launch_app")
 
-                worker.client.call_tool.return_value = ("ok", None)
+                worker.client.call_tool.return_value = ('{"window":{"windowId":12}}', None)
                 worker._launch("TextEdit")
                 run.assert_not_called()
 
@@ -77,3 +77,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(errors), 3)
         self.assertTrue(client.closed)
         self.assertFalse(client._pending)
+
+    def test_closed_window_can_be_relaunched(self):
+        worker = Worker("a", "A", "#fff", Mock())
+        worker.client = Mock()
+        worker.window_id = 3
+        from agent_eyes.worker import McpError
+        worker.client.call_tool.return_value = ('{"windows":{}}', None)
+        with self.assertRaises(McpError):
+            worker._launch("TextEdit")
+        self.assertEqual(worker.window_id, 3)
+        worker.client.call_tool.side_effect = [
+            ('{"windows":[]}', None), ('{"window":{"windowId":4}}', None)]
+        worker._launch("TextEdit")
+        self.assertEqual(worker.window_id, 4)
+
+    def test_busy_slot_and_thread_failure(self):
+        from agent_eyes.server import Wall, t
+        wall = Wall()
+        lock = wall.workers["a"].lane.busy
+        with lock:
+            self.assertFalse(wall.run_task("a", "report"))
+            self.assertEqual(wall.route_voice("report"), t("busy"))
+        with patch("threading.Thread.start", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                wall.run_task("a", "report")
+        self.assertFalse(lock.locked())

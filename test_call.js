@@ -27,7 +27,8 @@ async function twoUtterances() {
       if (path === '/listen') return new Promise(resolve => recognitions.push(
         text => resolve({ok:true, json:async () => ({text})})));
       if (path === '/voice') commands.push(JSON.parse(body).text);
-      return {ok:true, json:async () => ({reply:'ok'})};
+      const stopped = ['stop', '全停止', 'stop all', '全部止めて。', 'please stop all', 'stop all please', '全部、止めて', '全停止！'].includes(commands.at(-1));
+      return {ok:true, json:async () => ({ok:true, reply:'ok', generation:Number(stopped)})};
     },
   };
   vm.runInNewContext(readFileSync('agent_eyes/call.js','utf8'), runtime);
@@ -70,4 +71,26 @@ test('a slow status request must finish before the next poll', async () => {
   complete();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(scheduled.length, 1);
+});
+
+test('a narrower or negated request preserves a pending global stop', async () => {
+  for (const text of ['Bを一時停止', 'stop B', '全部止めないで']) {
+    const {commands, recognitions, runtime} = await twoUtterances();
+    await runtime.command(text);
+    recognitions[0]('stop all');
+    recognitions[1]('status');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands, [text, 'stop all']);
+  }
+});
+
+test('typed global stops discard pending start requests', async () => {
+  for (const text of ['全停止！', '全停止', 'stop all', '全部止めて。', 'please stop all', 'stop all please', '全部、止めて']) {
+    const {commands, recognitions, runtime} = await twoUtterances();
+    await runtime.command(text);
+    recognitions[0]('report');
+    recognitions[1]('demo');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands, [text]);
+  }
 });
