@@ -7,17 +7,20 @@ This is the second workspace form next to Agent Screen virtual displays:
   is injected into the page and glides to each target before clicking.
 """
 import base64
-import time
+import os
+import asyncio
+from urllib.parse import quote
 
 from .cdp import CdpClient, CdpError
-from .strings import t
+from .strings import t, LANG
+from .call import Lane
 
 CURSOR_JS = """
 (() => {
-  let el = document.getElementById('__agentwall_cursor');
+  let el = document.getElementById('__agent_eyes_cursor');
   if (!el) {
     el = document.createElement('div');
-    el.id = '__agentwall_cursor';
+    el.id = '__agent_eyes_cursor';
     el.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;'
       + 'pointer-events:none;transition:left .45s ease,top .45s ease;'
       + 'font:12px sans-serif;color:#fff;';
@@ -33,12 +36,13 @@ CURSOR_JS = """
 
 
 class BrowserWorker:
-    def __init__(self, slot, name, color, emit, cdp_base="http://127.0.0.1:9223"):
+    def __init__(self, slot, name, color, emit, cdp_base=None):
+        self.lane = Lane()
         self.slot = slot
         self.name = name
         self.color = color
         self.emit = emit
-        self.cdp_base = cdp_base
+        self.cdp_base = cdp_base or os.getenv("AGENT_EYES_CDP", "http://127.0.0.1:9224")
         self.client = None
         self.status = "idle"
         self.screenshot_png = None
@@ -47,6 +51,8 @@ class BrowserWorker:
 
     def start(self):
         self.client = CdpClient(self.cdp_base)
+        self.client.call("Network.enable")
+        self.client.call("Network.setBlockedURLs", {"urls": ["http://*", "https://*", "ws://*", "wss://*"]})
         self.client.call("Page.enable")
         self.client.call("Runtime.enable")
         self.client.call("Emulation.setDeviceMetricsOverride", {
@@ -65,29 +71,40 @@ class BrowserWorker:
         self.client.call("Runtime.evaluate", {"expression": js})
 
     def _move_cursor(self, x, y):
+        self.lane.wait()
         self.pointer = {"x": x / self.viewport["width"],
                         "y": y / self.viewport["height"]}
         self.client.call("Runtime.evaluate", {"expression": (
-            "(() => { const el = document.getElementById('__agentwall_cursor');"
+            "(() => { const el = document.getElementById('__agent_eyes_cursor');"
             f" if (el) {{ el.style.left = '{int(x)}px'; el.style.top = '{int(y)}px'; }} }})()")})
+        self.lane.wait()
         self.client.call("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": x, "y": y})
-        time.sleep(0.5)
+        self.lane.wait(0.5)
 
     def _click(self, x, y):
         self._move_cursor(x, y)
+        self.lane.wait()
+        valid = self.client.call("Runtime.evaluate", {
+            "expression": f"window.approvedTarget === document.elementFromPoint({x},{y}) && "
+                          "window.approvedTarget.outerHTML === window.approvedMarkup && "
+                          "location.href === window.approvedPage", "returnByValue": True})
+        if not valid["result"]["value"]:
+            raise CdpError("Approval target changed")
+        self.lane.wait()
         for t in ("mousePressed", "mouseReleased"):
             self.client.call("Input.dispatchMouseEvent", {
                 "type": t, "x": x, "y": y, "button": "left", "clickCount": 1})
-        time.sleep(0.3)
+        self.lane.wait(0.3)
 
     def screenshot(self):
         r = self.client.call("Page.captureScreenshot", {"format": "png"})
         self.screenshot_png = base64.b64decode(r["data"])
 
     def navigate(self, url):
+        self.lane.wait()
         self.client.call("Page.navigate", {"url": url})
-        time.sleep(2.5)
+        self.lane.wait(2.5)
         self._inject_cursor()
 
     # -- demo task --------------------------------------------------------
@@ -96,31 +113,34 @@ class BrowserWorker:
             self.start()
         self.status = "working"
         try:
-            payload = payload or {}
-            url = payload.get("url") or "https://example.com"
-            self.emit(self.slot, "view", t("browser_open", url=url))
-            self.navigate(url)
-            self._move_cursor(640, 300)
+            if payload:
+                raise CdpError("Only the offline demo is available")
+            page = ("<meta charset=utf-8><meta http-equiv=Content-Security-Policy "
+                    "content=\"default-src 'none'; form-action 'none'\">"
+                    f"<h1>{t('offline')}</h1><details><summary>{t('details')}</summary>"
+                    "<p>agent-eyes</p></details>")
+            self.emit(self.slot, "view", t("browser_open", url=t("offline")))
+            self.navigate("data:text/html;charset=utf-8," + quote(page))
+            target = self.client.call("Runtime.evaluate", {
+                "expression": """(() => {
+                    window.approvedTarget = document.querySelector('summary');
+                    window.approvedMarkup = approvedTarget.outerHTML;
+                    window.approvedPage = location.href;
+                    const rect = approvedTarget.getBoundingClientRect();
+                    return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+                })()""", "returnByValue": True})["result"]["value"]
+            self._move_cursor(target["x"], target["y"])
             self.screenshot()
-            link_text = payload.get("click_text")
-            if link_text:
-                self.emit(self.slot, "view", t("browser_find_link", text=link_text))
-                r = self.client.call("Runtime.evaluate", {
-                    "expression": (
-                        "(() => { const a = [...document.querySelectorAll('a')]"
-                        f".find(e => e.textContent.includes({link_text!r}));"
-                        " if (!a) return null; const b = a.getBoundingClientRect();"
-                        " return {x: b.x + b.width/2, y: b.y + b.height/2}; })()"),
-                    "returnByValue": True})
-                pos = r.get("result", {}).get("value")
-                if pos:
-                    self._click(pos["x"], pos["y"])
-                    time.sleep(2.0)
-                    self._inject_cursor()
-                else:
-                    self.emit(self.slot, "view", t("browser_link_not_found"))
-            self._move_cursor(900, 600)
+            self.confirm()
+            self._click(target["x"], target["y"])
             self.screenshot()
+            if os.getenv("AGENT_EYES_LLM"):
+                from .reader import summarize
+                page = self.client.call("Runtime.evaluate", {
+                    "expression": "document.body.innerText.slice(0,4000)", "returnByValue": True})
+                summary = asyncio.run(summarize(page["result"]["value"], LANG))
+                self.lane.wait()
+                self.emit(self.slot, "summary", summary)
             self.status = "done"
             self.emit(self.slot, "view", t("browser_done"))
         except CdpError as e:

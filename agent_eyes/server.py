@@ -55,38 +55,119 @@ class Wall:
             "c": BrowserWorker("c", "Browser-C", "#7dff8a", emit),
         }
 
-    def start_worker(self, slot):
-        w = self.workers[slot]
-        if getattr(w, "display_id", None) is None and w.client is None:
-            w.start()
+        self.decision = threading.Event()
+        self.workers["c"].confirm = self.confirm
+
+    def confirm(self):
+        worker = self.workers["c"]
+        self.decision.clear()
+        worker.status = "waiting"
+        emit("c", "decision", t("decision"))
+        while not self.decision.wait(.1):
+            worker.lane.wait()
+        worker.lane.wait()
+        worker.status = "working"
 
     def run_task(self, slot, kind, payload=None):
-        w = self.workers[slot]
-        threading.Thread(target=self._run, args=(w, kind, payload),
-                         daemon=True).start()
+        worker = self.workers[slot]
+        if not worker.lane.busy.acquire(False):
+            return False
+        worker.lane.paused.clear()
+        worker.lane.cancel.clear()
+        worker.status = "working"
+        threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
+        return True
 
     def _run(self, w, kind, payload):
         try:
+            w.lane.wait()
             w.run_task(kind, payload)
-        except Exception as e:  # permission errors etc. surface as events
-            emit(w.slot, "error", str(e)[:300])
+            w.lane.wait()
+        except Cancelled:
+            w.status = "stopped"
+        except Exception as exc:
+            emit(w.slot, "error", str(exc)[:300])
             w.status = "error"
+        finally:
+            with EVENTS_LOCK:
+                summary = next((e["text"] for e in reversed(EVENTS)
+                                if e["slot"] == w.slot and e["kind"] == "view"), "")
+            emit(w.slot, "result", summary if w.status == "done" and summary else t(w.status))
+            w.lane.busy.release()
 
     def route_voice(self, text):
-        """Demo keyword router: spoken
-        instructions pick a worker and a task. Returns a spoken reply."""
-        low = text.lower().replace(" ", "")
-        if "計算" in low or "calc" in low or "compute" in low:
-            self.run_task("b", "calc", {})
-            return t("voice_reply_calc")
-        if ("ブラウザ" in low or "ページ" in low or "サイト" in low
-                or "browser" in low or "page" in low or "site" in low):
-            self.run_task("c", "browse", {})
-            return t("voice_reply_browse")
-        if ("報告" in low or "レポート" in low or "書いて" in low
-                or "report" in low or "write" in low):
-            self.run_task("a", "report", {})
-            return t("voice_reply_report")
+        low = text.lower().replace(" ", "").strip(".。!?？、")
+        for name, letter in (("エー", "a"), ("ビー", "b"), ("シー", "c")):
+            if low.startswith(name):
+                low = letter + low[len(name):]
+        low = re.sub(r"[,、。.!?？]", "", low)
+        slots = list(self.workers)
+        # Whisper may insert punctuation between a verb and its negation.
+        normalized = re.sub(r"[,、。.!?？;\s]+(?=ほしくない|欲しくない|するな|しない|ないで)", "", text.lower())
+        normalized = re.sub(r"ないで(?=全部|全員|すべて|全体|全停止)", "ないで、", normalized)
+        clauses = re.split(r"[,、。.!?？;]|\b(?:and|but|then)\b", normalized)
+        negative = re.compile(r"ない|なくて|[るす]な|ずに|ぬよう|\b(?:not|never|don['’]t)\b")
+        for clause in clauses:
+            if negative.search(clause):
+                continue
+            if (re.fullmatch(r"(?:please\s+)?stop\s+(?:all|everything)(?:\s+please)?", clause.strip())
+                    or re.fullmatch(r"(?:全部|全員|すべて|全体|全)を?(?:停止|止めて|とめて|ストップ)(?:して)?(?:ください)?",
+                                    re.sub(r"\s+", "", clause))):
+                for worker in self.workers.values():
+                    worker.lane.cancel.set()
+                return "A B C " + t("stopped")
+        if negative.search(text.lower()):
+            return t("clarify")
+        match = re.fullmatch(r"(?:stop|pause|resume|status|howis|agent)?(?:agent)?([abc])(?:doing|の方|の作業|を|だけ|は|の|止めて|とめて|停止|再開|一時停止|して|ください|進捗|状況|どこまで|stop|pause|resume)*", low)
+        if match:
+            slots = [match[1]]
+        if self.workers["c"].status == "waiting" and low in ("no", "reject", "いいえ", "却下"):
+            low, slots = "stopc", ["c"]
+            match = True
+        control = low.replace("一時停止", "pause")
+        if any(word in control for word in ("stop", "止め", "停止", "ストップ", "とめて", "pause", "resume", "再開")):
+            if not match and not re.fullmatch(r"(?:全員|全部|全体|全|すべて)?(?:を)?(?:stop|pause|resume|止めて|停止|ストップ|とめて|再開)(?:all|everything|して|ください)*", control):
+                return t("clarify")
+            if any(word in control for word in ("stop", "止め", "停止", "ストップ", "とめて")):
+                for slot in slots:
+                    self.workers[slot].lane.cancel.set()
+                return " ".join(slots).upper() + " " + t("stopped")
+        if self.workers["c"].status == "waiting":
+            if low.strip(".。!") in ("yes", "approve", "はい", "承認"):
+                self.decision.set()
+                return t("approved")
+        for verb, key in (("pause", "paused"), ("一時停止", "paused"),
+                          ("resume", "working"), ("再開", "working")):
+            if verb in low:
+                for slot in slots:
+                    worker = self.workers[slot]
+                    if worker.status == "waiting" and key == "working":
+                        worker.lane.paused.clear()
+                    elif worker.status in ("working", "paused"):
+                        if key == "paused":
+                            worker.lane.paused.set()
+                        else:
+                            worker.lane.paused.clear()
+                        worker.status = key
+                return ". ".join(slot.upper() + " " + t(self.workers[slot].status) for slot in slots)
+        if any(word in low for word in ("status", "progress", "whereareyou", "howis", "進捗", "どこまで", "状況")):
+            with EVENTS_LOCK:
+                latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view"}
+            return ". ".join(slot.upper() + " " + (latest.get(slot, t("working"))
+                             if self.workers[slot].status == "working"
+                             else t(self.workers[slot].status)) for slot in slots)
+        if "approvaldemo" in low or "承認デモ" in low:
+            return t("voice_reply_browse") if self.run_task("c", "browse") else t("busy")
+        if "demo" in low or "デモ" in low:
+            results = [self.run_task("a", "report"), self.run_task("b", "calc")]
+            return t("started" if all(results) else "busy")
+        for slot, kind, words in [
+            ("b", "calc", ("計算", "calc", "compute")),
+            ("c", "browse", ("ブラウザ", "ページ", "サイト", "browser", "page", "site")),
+            ("a", "report", ("報告", "レポート", "書いて", "report", "write")),
+        ]:
+            if any(word in low for word in words):
+                return t("voice_reply_" + kind) if self.run_task(slot, kind) else t("busy")
         return t("voice_reply_fallback")
 
 
@@ -162,6 +243,11 @@ setInterval(refresh, 1200); refresh();
 </script></body></html>"""
 
 
+def valid_task(data):
+    return any(data == {"slot": slot, "kind": kind}
+               for slot, kind in (("a", "report"), ("b", "calc"), ("c", "browse")))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -175,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/identity":
+            return self._json({"demo": "agent-eyes"})
         if self.path == "/" or self.path.startswith("/?"):
             body = HTML.encode("utf-8")
             self.send_response(200)
@@ -185,19 +273,20 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/shot/"):
             slot = self.path.split("/")[2].split(".")[0]
             w = WALL.workers.get(slot)
-            if w and w.screenshot_png:
+            image = w.screenshot_png if w else None
+            if image:
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(w.screenshot_png)))
+                self.send_header("Content-Length", str(len(image)))
                 self.end_headers()
-                self.wfile.write(w.screenshot_png)
+                self.wfile.write(image)
             else:
                 self.send_response(204)
                 self.end_headers()
         elif self.path.startswith("/sayfile/"):
             name = os.path.basename(self.path.split("/")[2])
             path = os.path.join(WORK_DIR, name)
-            if os.path.exists(path):
+            if re.fullmatch(r"say-[0-9]+[.]wav", name) and os.path.isfile(path):
                 data = open(path, "rb").read()
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/wav")
@@ -215,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 last = [e["text"] for e in evs if e["slot"] == slot]
                 workers[slot] = {"status": w.status, "pointer": w.pointer,
                                  "last_view": last[-1] if last else ""}
-            self._json({"workers": workers})
+            self._json({"workers": workers, "events": evs})
         elif self.path == "/events":
             with EVENTS_LOCK:
                 self._json({"events": list(EVENTS)})
@@ -225,13 +314,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
+        origin = self.headers.get("Origin")
+        if origin and origin not in (f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"):
+            return self.send_error(403)
+        if not 0 <= n <= 600000:
+            return self.send_error(413)
+        if self.path == "/listen":
+            try:
+                text = recognize(self.rfile.read(n))
+            except (OSError, subprocess.SubprocessError):
+                return self._json({"ok": False}, 503)
+            return self._json({"text": text})
         data = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/task":
-            WALL.run_task(data["slot"], data["kind"], data.get("payload"))
-            self._json({"ok": True})
+            if not valid_task(data):
+                return self.send_error(400)
+            self._json({"ok": WALL.run_task(data["slot"], data["kind"])})
         elif self.path == "/voice":
             reply = WALL.route_voice(data.get("text", ""))
-            emit("a", "view", t("voice_event", text=data.get('text', ''), reply=reply))
+            if data.get("defer"):
+                return self._json({"ok": True, "reply": reply})
             wav = speak(reply)
             audio = f"/sayfile/{os.path.basename(wav)}" if wav else None
             self._json({"ok": True, "reply": reply, "audio": audio})
