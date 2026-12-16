@@ -144,10 +144,12 @@ class BrowserWorker:
             self.confirm()
             self._click(target["x"], target["y"])
             self.screenshot()
+            self.lane.wait()
             if os.getenv("AGENT_EYES_LLM"):
                 from .reader import summarize
                 page = self.client.call("Runtime.evaluate", {
                     "expression": "document.body.innerText.slice(0,4000)", "returnByValue": True})
+                self.lane.wait()
                 try:
                     summary = asyncio.run(summarize(page["result"]["value"], LANG))
                 except Exception:

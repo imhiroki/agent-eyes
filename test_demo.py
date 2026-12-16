@@ -93,7 +93,7 @@ class Demo(unittest.TestCase):
             worker.client.call.side_effect = respond
             worker.screenshot = Mock()
             waiting = threading.Event()
-            emit.side_effect = lambda slot, kind, text: waiting.set() if kind == "decision" else None
+            emit.side_effect = lambda slot, kind, text, *args: waiting.set() if kind == "decision" else None
             wall.route_voice("approval demo")
             self.assertTrue(waiting.wait(1))
             def presses():
@@ -155,8 +155,9 @@ class Demo(unittest.TestCase):
     def test_global_stop_generation(self):
         for text in ("全停止！", "please stop", "stop please", "Don't! Stop all!"):
             wall = Wall()
+            before = wall.generation
             wall.route_voice(text)
-            self.assertEqual(wall.generation, 1, text)
+            self.assertEqual(wall.generation, before + 1, text)
             self.assertTrue(all(w.lane.cancel.is_set() for w in wall.workers.values()))
 
     def test_window_ownership(self):

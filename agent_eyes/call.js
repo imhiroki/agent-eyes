@@ -24,18 +24,23 @@ function record(text) {
   row.textContent = text;
   document.querySelector('#history').prepend(row);
 }
+window.speechSynthesis?.getVoices();
 function say(text, id) {
+  const valid = () => {
+    const event = pendingSpeech.get(id);
+    return !id || (event && (event.kind !== 'decision' || event.decision_id === activeDecision));
+  };
   text = text.replace(/https?:\/\/\S{33,}/g, labels.link).slice(0,200);
   const turn = epoch;
   queue = queue.then(async () => {
-    if (turn !== epoch) return;
-    if (id && !pendingSpeech.has(id)) return;
+    if (turn !== epoch || !valid()) return;
+
     if (document.documentElement.lang === 'en') throw Error('OS speech');
     const result = await post('/say', JSON.stringify({text}));
     if (!result.audio) throw Error('Irodori');
     const data = await (await fetch(result.audio)).arrayBuffer();
     const buffer = await context.decodeAudioData(data);
-    if (turn !== epoch) return;
+    if (turn !== epoch || !valid()) return;
     playing = context.createBufferSource();
     playing.buffer = buffer;
     const gain = context.createGain();
@@ -48,7 +53,7 @@ function say(text, id) {
       playing.start();
     });
   }).catch(async () => {
-    if (turn !== epoch) return;
+    if (turn !== epoch || !valid()) return;
     record(text);
     pendingSpeech.delete(id);
     reply.textContent = text;
@@ -71,25 +76,29 @@ function say(text, id) {
     });
   });
 }
-let generation = 0;
+let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function observeGeneration(value) {
-  if (value > generation) {
-    generation = value;
+  if (value.generation <= clock.generation) return;
+  if (value.session !== clock.session) last = 0;
+  if (value.barrier > clock.barrier) {
+    pendingSpeech.clear();
     stopGeneration++;
     interrupt();
   }
+  clock = value;
 }
-async function command(text, capturedGeneration, decision = activeDecision) {
+async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
   interrupt();
   const turn = epoch;
   try {
     const payload = {text, defer:true, decision_id:decision};
-    if (capturedGeneration !== undefined) payload.generation = generation;
+    payload.generation = version;
     const result = await post('/voice', JSON.stringify(payload));
     const current = turn === epoch;
-    observeGeneration(result.generation);
-    if (!current || !result.ok) return;
+    observeGeneration(result);
+    if (!current || result.generation < clock.generation) return;
+    if (!result.ok) { reply.textContent = labels.failed; return; }
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
@@ -118,13 +127,18 @@ function showEvents(events) {
     pendingSpeech.set(event.id, event);
   }
   for (const event of [...pendingSpeech.values()].sort((a,b) => priority[a.kind] - priority[b.kind])) {
-    if (event.kind === 'decision' && document.querySelector('#decision').hidden) {
+    if (event.kind === 'view' && events.some(other => other.slot === event.slot && other.id > event.id)) {
       pendingSpeech.delete(event.id);
       continue;
     }
-    if (event.queued) continue;
+    if (event.kind === 'decision' && event.decision_id !== activeDecision) {
+      pendingSpeech.delete(event.id);
+      continue;
+    }
+    if (event.queued) break;
     event.queued = true;
     say(event.slot.toUpperCase() + '. ' + event.text, event.id);
+    break;
   }
 }
 function hangup() {
@@ -149,7 +163,7 @@ phone.onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
     const input = context.createMediaStreamSource(stream);
     const processor = context.createScriptProcessor(1024, 1, 1);
-    let chunks = [], quiet = 0, generation, decision;
+    let chunks = [], quiet = 0, generation, decision, version;
     const inputStream = stream;
     processor.onaudioprocess = async event => {
       if (!listening || inputStream !== stream) return;
@@ -157,6 +171,7 @@ phone.onclick = async () => {
       const loud = samples.reduce((sum,x) => sum+x*x,0)/samples.length > .0004;
       if (!loud && !speaking) return;
       if (!speaking) {
+        version = clock.generation;
         generation = stopGeneration;
         decision = activeDecision;
         interrupt();
@@ -168,14 +183,16 @@ phone.onclick = async () => {
       const audio = new Blob(chunks);
       chunks = [];
       speaking = false;
-      const session = stream, captured = generation, target = decision;
+      const session = stream, captured = generation, target = decision, stamp = version;
       recognizing++;
       const response = post('/listen', audio).catch(() => null);
-      recognition = recognition.then(async () => {
-        const result = await response;
+      const previous = recognition;
+      recognition = response.then(async result => {
+        if (!result?.urgent) await previous;
         if (stream !== session || !listening || captured !== stopGeneration) return;
         if (!result) throw Error('Whisper');
-        await command(result.text, captured, target);
+        record("🎙 " + result.text);
+        await command(result.text, captured, target, stamp);
       }).catch(() => { reply.textContent = labels.failed; })
         .finally(() => { if (stream === session) recognizing--; });
     };

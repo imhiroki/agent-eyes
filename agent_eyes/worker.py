@@ -73,10 +73,13 @@ class Worker:
 
     def _computer(self, action, **kw):
         if action != "screenshot":
-            self.lane.wait()
-            self._check_window()
-            if self.lane.cancel.is_set():
+            while True:
                 self.lane.wait()
+                revision = self.lane.revision
+                self._check_window()
+                self.lane.wait()
+                if revision == self.lane.revision:
+                    break
         args = {"display_id": self.display_id, "action": action}
         args.update(kw)
         text, image = self.client.call_tool("computer", args)
@@ -144,7 +147,10 @@ class Worker:
 
     def _launch(self, app, **options):
         if self.window_id and self._check_window(launching=True):
+            if app != self.window_app or options:
+                raise McpError(t("window_error"))
             return
+        self.lane.wait()
         result, _ = self.client.call_tool("launch_app", {"display_id": self.display_id, "app": app, **options})
         try:
             reply = json.loads(result)
@@ -154,6 +160,7 @@ class Worker:
         if type(window_id) is not int or window_id <= 0 or reply.get("reason"):
             raise McpError(t("window_error"))
 
+        self.window_app = app
         self.window_id = window_id
 
     def _task_report(self, payload):

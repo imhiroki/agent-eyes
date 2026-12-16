@@ -3,7 +3,7 @@ const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 
-async function twoUtterances() {
+async function utterances(count = 2) {
   const commands = [];
   const processor = {};
   const phone = {prepend() {}};
@@ -25,15 +25,20 @@ async function twoUtterances() {
     },
     async fetch(path, {body}) {
       if (path === '/listen') return new Promise(resolve => recognitions.push(
-        text => resolve({ok:true, json:async () => ({text})})));
-      if (path === '/voice') commands.push(JSON.parse(body).text);
+        text => resolve({ok:true, json:async () => ({text, urgent:["stop all","stop A"].includes(text)})})));
+      if (path === '/voice') {
+        const payload = JSON.parse(body);
+        assert.equal(payload.defer, true);
+        assert.equal(typeof payload.generation, 'number');
+        commands.push(payload.text);
+      }
       const stopped = ['stop', '全停止', 'stop all', '全部止めて。', 'please stop all', 'stop all please', '全部、止めて', '全停止！'].includes(commands.at(-1));
-      return {ok:true, json:async () => ({ok:true, reply:'ok', generation:Number(stopped)})};
+      return {ok:true, json:async () => ({ok:true, reply:'ok', session:0, generation:commands.filter(c => ["stop A","stop B"].includes(c)).length + Number(stopped), barrier:stopped ? commands.length : 0})};
     },
   };
   vm.runInNewContext(readFileSync('agent_eyes/call.js','utf8'), runtime);
   await phone.onclick();
-  for (let i=0; i<2; i++) {
+  for (let i=0; i<count; i++) {
     for (let j=0; j<12; j++) {
       await processor.onaudioprocess({inputBuffer:{getChannelData:()=>[j ? 0 : 1]}});
     }
@@ -42,7 +47,7 @@ async function twoUtterances() {
 }
 
 test('emergency stop discards commands still being transcribed', async () => {
-  const {commands, recognitions, runtime} = await twoUtterances();
+  const {commands, recognitions, runtime} = await utterances();
   await runtime.command('stop');
   recognitions[0]('デモ開始');
   recognitions[1]('report');
@@ -51,7 +56,7 @@ test('emergency stop discards commands still being transcribed', async () => {
 });
 
 test('a second utterance cannot discard a pending stop', async () => {
-  const {commands, recognitions} = await twoUtterances();
+  const {commands, recognitions} = await utterances();
   recognitions[1]('status');
   recognitions[0]('stop A');
   await new Promise(resolve => setImmediate(resolve));
@@ -75,7 +80,7 @@ test('a slow status request must finish before the next poll', async () => {
 
 test('a narrower or negated request preserves a pending global stop', async () => {
   for (const text of ['Bを一時停止', 'stop B', '全部止めないで']) {
-    const {commands, recognitions, runtime} = await twoUtterances();
+    const {commands, recognitions, runtime} = await utterances();
     await runtime.command(text);
     recognitions[0]('stop all');
     recognitions[1]('status');
@@ -86,11 +91,22 @@ test('a narrower or negated request preserves a pending global stop', async () =
 
 test('typed global stops discard pending start requests', async () => {
   for (const text of ['全停止！', '全停止', 'stop all', '全部止めて。', 'please stop all', 'stop all please', '全部、止めて']) {
-    const {commands, recognitions, runtime} = await twoUtterances();
+    const {commands, recognitions, runtime} = await utterances();
     await runtime.command(text);
     recognitions[0]('report');
     recognitions[1]('demo');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(commands, [text]);
   }
+});
+
+test('a recognized emergency stop overtakes unfinished transcription', async () => {
+  const {commands, recognitions} = await utterances(3);
+  recognitions[2]('stop all');
+  recognitions[1]('status');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(commands, ['stop all']);
+  recognitions[0]('report');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(commands, ['stop all']);
 });
