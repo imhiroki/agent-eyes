@@ -1,4 +1,4 @@
-"""Agent Wall: the visible workspace.
+"""Agent Eyes: the visible workspace.
 
 Tiles each agent's isolated environment (Agent Screen virtual display or a
 CDP-driven browser) side by side, draws a dedicated synthetic pointer per
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get("AGENTWALL_PORT", "8765"))
+    port = int(os.environ.get("AGENT_EYES_PORT", "8765"))
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
