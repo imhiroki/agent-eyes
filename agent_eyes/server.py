@@ -346,7 +346,11 @@ def stop_target(text):
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
     phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
     phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
-    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+((?:agent)?[abc])(?=stop|[.!?。]|$)", r"\1stop\2", phrase)
+    compact = re.sub(r"[,、。.!?]+", "", phrase)
+    if re.fullmatch(r"(?:stop(?:all|everything|(?:agent)?[abc]))+", compact):
+        phrase = compact
+    elif re.fullmatch(r"(?:(?:agent)?[abc]stop)+(?:stop(?:all|everything))?", compact):
+        phrase = compact
     phrase = re.sub(r"(^|[;,、。.!?]|(?<=止めて)|(?<=停止)|(?<=とめて)|(?<=ストップ))((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
     phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
     phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
@@ -513,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, **WALL.clock()})
                 if turn and stop_target(data["text"]) == "all":
                     if sequence_id <= WALL.stop_watermark.get(client, -1):
-                        return self._json({"ok": False, **WALL.clock()})
+                        return self._json({"ok": False, "reply": t("stale_stop"), **WALL.clock()})
                     if data.get("manual") is True:
                         captured = WALL.generation
                 if captured < WALL.barrier:

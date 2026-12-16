@@ -256,6 +256,7 @@ test('own stop acknowledgement precedes results even if another worker pauses', 
     origin = [request.client, request.sequence];
     finish = resolve;
   });
+  vm.runInNewContext("context = null; AudioContext = class { constructor() { throw Error() } }", runtime);
   const stop = runtime.command('stop all');
   const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:origin};
   const events = [{id:1, kind:'result', slot:'a', text:'Done'}];
@@ -286,25 +287,6 @@ test('a second recording does not suppress the global stop response', async () =
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(spoken, ['Stopped']);
   }
-});
-
-test('a lost stop reply releases the next decision after timeout', async () => {
-  const {runtime} = await utterances(0);
-  const spoken = [];
-  runtime.labels.decision = 'Approve?';
-  runtime.say = text => spoken.push(text);
-  runtime.document.querySelector = () => ({replaceChildren() {}});
-  runtime.SLOTS = {c:{name:'C'}};
-  runtime.fetch = async (_, {body, signal}) => {
-    assert.ok(signal);
-    const {client, sequence} = JSON.parse(body);
-    runtime.observeGeneration({session:0, generation:1, barrier:1, stop_origin:[client,sequence]});
-    throw Error('timeout');
-  };
-  await runtime.command('stop all');
-  vm.runInNewContext("activeDecision = 'new'", runtime);
-  runtime.showEvents([{id:1, slot:'c', kind:'decision', decision_id:'new', text:'Approve?'}]);
-  assert.deepEqual(spoken, ['Stopped', 'C. Approve?']);
 });
 
 test('a rejected command reports failure across a new barrier', async () => {

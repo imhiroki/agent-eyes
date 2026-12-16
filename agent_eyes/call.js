@@ -99,6 +99,7 @@ let client = newClient();
 let sequence = 0, latestSent = 0;
 let awaitingReply = null, confirmedStop = 0;
 let announceStop = false;
+const pendingStops = new Set();
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function confirmStop(number) {
   confirmedStop = number;
@@ -111,6 +112,7 @@ function observeGeneration(value) {
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
+    pendingStops.clear();
     awaitingReply = null;
     recognition = Promise.resolve();
     recognizing = 0;
@@ -121,7 +123,7 @@ function observeGeneration(value) {
   }
   clock = value;
 }
-async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence) {
+async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence, urgent = false) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
   if (number > latestSent) interrupt();
   const turn = epoch;
@@ -130,6 +132,7 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   announceStop = false;
   latestSent = Math.max(latestSent, number);
   if (number === latestSent) awaitingReply = number;
+  if (urgent) pendingStops.add(number);
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
@@ -144,12 +147,19 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
       confirmStop(number);
     }
     if (!result.ok) {
+      if (result.reply) {
+        if (number > confirmedStop && result.barrier === clock.barrier) {
+          reply.textContent = result.reply;
+          say(result.reply);
+        }
+        return;
+      }
       if (number === latestSent && result.barrier === clock.barrier) reply.textContent = labels.failed;
       return;
     }
     const slot = result.stopped_slot;
-    const stillStopped = slot && result.barrier === clock.barrier && clock.started?.[slot] <= result.generation;
-    if (turn !== epoch || number !== latestSent || (!stillStopped && result.generation < clock.generation)) return;
+    const stillStopped = slot && !result.stopped_all && result.barrier === clock.barrier && clock.started?.[slot] <= result.generation;
+    if (!stillStopped && (turn !== epoch || number !== latestSent || result.generation < clock.generation)) return;
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
@@ -158,6 +168,7 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   } catch {
     if (caller === client && awaitingReply === number && number === latestSent) reply.textContent = labels.failed;
   } finally {
+    pendingStops.delete(number);
     if (awaitingReply === number) awaitingReply = null;
   }
 }
@@ -168,7 +179,7 @@ function showEvents(events) {
     row.textContent = event.t + ' · ' + SLOTS[event.slot].name + ' · ' + event.text;
     return row;
   }));
-  if (listening && (speaking || recognizing || awaitingReply !== null)) return;
+  if (listening && (speaking || recognizing || pendingStops.size || awaitingReply !== null)) return;
   const pending = events.filter(event => event.id > last);
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
@@ -198,6 +209,7 @@ function showEvents(events) {
   }
 }
 function hangup() {
+  pendingStops.clear();
   announceStop = false;
   awaitingReply = null;
   acknowledged = {};
@@ -260,7 +272,7 @@ phone.onclick = async () => {
         recognizing--;
         if (!result) throw Error('Whisper');
         record("🎙 " + result.text);
-        await command(result.text, captured, target, stamp, order);
+        await command(result.text, captured, target, stamp, order, result.urgent);
       }).catch(() => { reply.textContent = labels.failed; });
       recognition = Promise.all([previous, current]).then(() => undefined);
     };
