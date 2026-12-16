@@ -73,7 +73,7 @@ function say(text, id) {
   }).catch(async () => {
     if (turn !== epoch || !valid()) return;
     record(text);
-    reply.textContent = text;
+    if (id) reply.textContent = text;
     const local = window.speechSynthesis?.getVoices().find(voice =>
       voice.localService && voice.lang.startsWith(document.documentElement.lang));
     if (!local) {
@@ -97,25 +97,27 @@ function say(text, id) {
 const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
 let client = newClient();
 let sequence = 0, latestSent = 0;
-const awaitingReply = new Set();
+let awaitingReply = null, confirmedStop = 0;
 let announceStop = false;
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
+function confirmStop(number) {
+  confirmedStop = number;
+  reply.textContent = labels.stopped;
+  if (speaking) announceStop = true;
+  else say(labels.stopped);
+}
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
-    awaitingReply.clear();
+    awaitingReply = null;
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
     interrupt();
     announceStop = false;
-    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) {
-      reply.textContent = labels.stopped;
-      if (speaking) announceStop = true;
-      else say(labels.stopped);
-    }
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) confirmStop(value.stop_origin[1]);
   }
   clock = value;
 }
@@ -127,7 +129,7 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   try { context ||= new AudioContext({sampleRate:16000}); } catch { reply.textContent = labels.silent; }
   announceStop = false;
   latestSent = Math.max(latestSent, number);
-  awaitingReply.add(number);
+  awaitingReply = number;
   try {
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
@@ -137,9 +139,12 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     const result = await post('/voice', JSON.stringify(payload), AbortSignal.timeout(10000));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     observeGeneration(result);
+    if (caller !== client) return;
+    if (result.stopped_all && result.session === clock.session && number === latestSent && number > confirmedStop) {
+      confirmStop(number);
+    }
     if (!result.ok) {
-      if (caller === client && number === latestSent && result.barrier === clock.barrier &&
-          (turn === epoch || clock.stop_origin?.[0] !== client)) reply.textContent = labels.failed;
+      if (number === latestSent && result.barrier === clock.barrier) reply.textContent = labels.failed;
       return;
     }
     if (turn !== epoch || result.generation < clock.generation) return;
@@ -149,9 +154,9 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     await context.resume();
     if (!speaking && playback === epoch) say(result.reply);
   } catch {
-    if (caller === client && awaitingReply.has(number) && number === latestSent) reply.textContent = labels.failed;
+    if (caller === client && awaitingReply === number && number === latestSent) reply.textContent = labels.failed;
   } finally {
-    awaitingReply.delete(number);
+    if (awaitingReply === number) awaitingReply = null;
   }
 }
 function showEvents(events) {
@@ -161,7 +166,7 @@ function showEvents(events) {
     row.textContent = event.t + ' · ' + SLOTS[event.slot].name + ' · ' + event.text;
     return row;
   }));
-  if (listening && (speaking || recognizing || awaitingReply.size)) return;
+  if (listening && (speaking || recognizing || awaitingReply !== null)) return;
   const pending = events.filter(event => event.id > last);
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
@@ -192,7 +197,7 @@ function showEvents(events) {
 }
 function hangup() {
   announceStop = false;
-  awaitingReply.clear();
+  awaitingReply = null;
   acknowledged = {};
   failedDecision = spokenDecision = null;
   client = newClient();
@@ -250,11 +255,11 @@ phone.onclick = async () => {
       const current = response.then(async result => {
         if (!result?.urgent) await previous;
         if (stream !== session || !listening || captured !== stopGeneration) return;
+        recognizing--;
         if (!result) throw Error('Whisper');
         record("🎙 " + result.text);
         await command(result.text, captured, target, stamp, order);
-      }).catch(() => { reply.textContent = labels.failed; })
-        .finally(() => { if (stream === session && captured === stopGeneration) recognizing--; });
+      }).catch(() => { reply.textContent = labels.failed; });
       recognition = Promise.all([previous, current]).then(() => undefined);
     };
     input.connect(processor);

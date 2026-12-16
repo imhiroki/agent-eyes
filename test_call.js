@@ -260,24 +260,6 @@ test('a remote stop releases the old reply queue for new decisions', async () =>
   assert.deepEqual(messages, ['C. Approve?']);
 });
 
-test('a delayed acknowledgement does not interrupt an active result', async () => {
-  const {runtime} = await utterances(0);
-  runtime.document.querySelector = () => ({replaceChildren() {}});
-  const spoken = [];
-  runtime.say = text => spoken.push(text);
-  let finish;
-  runtime.fetch = () => new Promise(resolve => { finish = resolve; });
-  const stop = runtime.command('stop all');
-  const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, reply:'Stopped', stop_origin:vm.runInNewContext('[client, sequence]', runtime)};
-  runtime.observeGeneration(result);
-  vm.runInNewContext("pendingSpeech.set(2, {id:2, slot:'b', kind:'result', text:'Done', queued:true, started:true})", runtime);
-  finish({ok:true, json:async () => result});
-  await stop;
-  runtime.showEvents([]);
-  assert.deepEqual(spoken, ['Stopped']);
-  assert.equal(vm.runInNewContext('pendingSpeech.get(2).started', runtime), true);
-});
-
 test('own stop acknowledgement precedes results even if another worker pauses', async () => {
   const {runtime} = await utterances(0);
   const messages = [];

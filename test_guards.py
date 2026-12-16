@@ -271,6 +271,8 @@ class GuardTests(unittest.TestCase):
             ("Stop all Stop, all", "abc"), ("Stop stop, everything", "abc"),
             ("A stop A stop", "a"), ("A stop and A stop", "a"), ("Agent A stop then Agent A stop", "a"),
             ("A stop and A stop and stop all", "abc"), ("Stop A stop A", "a"),
+            ("Stop, A. Stop, A.", "a"), ("Stop, A. Stop, A. Stop all.", "abc"), ("Stop, agent A. Stop, agent A.", "a"),
+            ("A, stop. A, stop.", "a"), ("Agent A, stop. Agent A, stop.", "a"), ("Stop stop A", "a"),
             ("Aを止めてください全部、止めて", "abc"), ("Aを停止して全部、停止", "abc"), ("Stop agent A stop, agent A. Stop all.", "abc"),
             ("Aを止めて全部、止めて", "abc"), ("Stop A stop, A. Stop all.", "abc"), ("A、止めてA、止めて", "a"),
             ("Aを止めてください全部止めて", "abc"), ("Aを停止して全部停止", "abc"),
@@ -326,6 +328,9 @@ class GuardTests(unittest.TestCase):
             self.assertFalse(post("stop all", 8, initial)["ok"])
             self.assertFalse(post("stop all", 8, wall.generation - 1, False)["ok"])
             self.assertFalse(wall.workers["a"].lane.cancel.is_set())
+            wall.workers["a"].lane.busy.release()
+            wall.run_task("a", "report")
+            self.assertFalse(post("stop all", 8, initial)["ok"])
 
     def test_initial_html_omits_stop_source(self):
         import io

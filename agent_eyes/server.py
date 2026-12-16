@@ -62,7 +62,7 @@ class Wall:
         self.lock = threading.RLock()
         self.session = self.generation = self.barrier = time.time_ns() // 1000
         self.stop_origin = None
-        self.last_global_stop = {}
+        self.stop_watermark = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -181,7 +181,7 @@ class Wall:
                     self.barrier = self.generation
                     self.stop_origin = turn
                     if turn:
-                        self.last_global_stop[turn[0]] = max(turn[1], self.last_global_stop.get(turn[0], -1))
+                        self.stop_watermark[turn[0]] = max(turn[1], self.stop_watermark.get(turn[0], -1))
                 elif stale(slots[0]):
                     start = self.started_by.get(slots[0])
                     if not (turn and start and start[0] == turn[0] and start[1] < turn[1]
@@ -346,8 +346,9 @@ def stop_target(text):
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
     phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
     phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
-    phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+((?:agent)?[abc])(?=[.!?。]|$)", r"\1stop\2", phrase)
     phrase = re.sub(r"(^|[;,、。.!?]|(?<=止めて)|(?<=停止)|(?<=とめて)|(?<=ストップ))((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
     phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
     phrase = re.sub(r"(^|[;,、。.!?])(?:stop(?:all|everything|(?:agent)?[abc])){2,}",
                     lambda match: re.sub(r"(?<=[abcgl])(?=stop)", ";", match[0]), phrase)
@@ -373,7 +374,7 @@ def stop_target(text):
             else:
                 implicit = True
             continue
-        match = re.fullmatch(r"stop(?:agent)?([abc])(?:stop)*|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?)+", word)
+        match = re.fullmatch(r"(?:stop)+(?:agent)?([abc])(?:stop)*|(?:agent)?([abc])(?:の方|の作業)?(?:だけ)?[はを]?(?:(?:停止|止めて|とめて|ストップ|stop)(?:して)?(?:ください)?)+", word)
         if not match:
             return None
         targets.add(match[1] or match[2])
@@ -511,8 +512,7 @@ class Handler(BaseHTTPRequestHandler):
                 if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})
                 if turn and stop_target(data["text"]) == "all":
-                    if sequence_id <= WALL.last_global_stop.get(client, -1) or any(
-                            owner == client and order > sequence_id for owner, order in WALL.started_by.values()):
+                    if sequence_id <= WALL.stop_watermark.get(client, -1):
                         return self._json({"ok": False, **WALL.clock()})
                     if data.get("manual") is True:
                         captured = WALL.generation
@@ -524,6 +524,7 @@ class Handler(BaseHTTPRequestHandler):
                     for slot, start in WALL.started_at.items():
                         if start > before:
                             WALL.started_by[slot] = turn
+                            WALL.stop_watermark[client] = max(sequence_id, WALL.stop_watermark.get(client, -1))
                 clock = WALL.clock()
                 clock["stopped_all"] = WALL.barrier > before
                 clock["applied"] = {slot: version for slot in WALL.workers
