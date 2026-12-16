@@ -137,7 +137,7 @@ STRINGS = {
     },
 }
 
-LANG = os.getenv("AGENT_EYES_LANG", os.getenv("AGENTWALL_LANG", "en"))
+LANG = os.getenv("AGENT_EYES_LANG", "en")
 
 
 def t(key, **kw):

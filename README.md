@@ -1,18 +1,18 @@
-# Agent Eyes — a visible workspace for agents
+# agent-eyes
 
-Ask out loud, and agents get to work on **separate screens that never occupy your desktop** — while you watch their pointers move side by side.
+[日本語](docs/i18n/ja/README.md) · [Requirements](docs/REQUIREMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-See [docs/concept.md](docs/concept.md) for the idea in short.
+Start a call and say “start demo”. A writes a report while B runs a calculation. Ask “status”, “stop A” or “stop all”. The names on the tiles identify scripted workers. They do not imply live Claude or Codex sessions.
 
-## What it does
+## Voice setup
 
-- **Isolated environments, truly in parallel**: a single macOS session has exactly one system pointer and one focus, so real-pointer parallelism is impossible. Agent Eyes gives every agent its own isolated environment instead:
-  - Form 1: an [Agent Screen](https://github.com/Fanzzzd/agent-screen) virtual display (one per agent, background input only)
-  - Form 2: a dedicated Chromium driven over CDP (a separate instance from your browser, running in Docker)
-- **Dedicated pointers**: each agent gets a synthetic pointer with its own colour and name tag, drawn over its tile in the workspace view. In the browser form, the same pointer is injected into the page itself.
-- **Non-interference**: your real pointer, focus and screen are never used (background input only; `real_input` is never used).
-- **A stream of viewpoints**: every agent narrates what it is doing and why, one line at a time, under the tiles — you see the reasoning, not just the result.
-- **Voice entry**: send a transcript to `/voice`. Set `AGENT_EYES_TTS_URL` to the local Irodori speech endpoint for spoken replies.
+Install whisper.cpp and point `AGENT_EYES_MODEL` at a multilingual Whisper model. Start your existing Irodori service and set `AGENT_EYES_TTS_URL` to its local speak endpoint. It supplies the reference voice. Use headphones and allow microphone access in Chrome. The browser sends speech to the local server for transcription. Japanese uses Irodori with OS speech as fallback. English uses OS speech. Ending a call releases the microphone and leaves tasks running.
+
+For Japanese, run `AGENT_EYES_LANG=ja AGENT_EYES_PORT=8766 ./run.sh` and open http://127.0.0.1:8766. Set `AGENT_EYES_PORT` to another free port if necessary. Keep both servers local. Generated speech is cached under `~/.cache/agent-eyes`.
+
+## Browser lane
+
+Use Python 3.12 and install `requirements.txt` for local summaries. Set `AGENT_EYES_LLM` to a model served at `http://127.0.0.1:11434/v1`. The browser-use model client receives up to 4,000 characters of page text. Without a model the CDP demo runs alone. Say “approval demo” to open a fixed offline page. Say “yes” to expand Details or “no” to cancel. External navigation is disabled pending a network approval gate. Stop is cooperative. An in-flight service request may finish.
 
 ## Internationalisation
 
@@ -22,7 +22,7 @@ dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
 
 ## Running it
 
-Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
+Use macOS on Apple Silicon with Python 3.9 or newer. The browser example uses Docker.
 
 1. Install Agent Screen (for the virtual-display form)
    - Install the official DMG from https://github.com/Fanzzzd/agent-screen/releases into `/Applications`.
@@ -36,7 +36,11 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
    ```sh
    ./run.sh   # http://127.0.0.1:8766
    ```
-4. Open `http://127.0.0.1:8766` in a browser and press "Start demo (all)", a per-agent task button, or use the voice entry box.
+4. Open `http://127.0.0.1:8766` in a browser and press "Start A + B", a per-agent task button, or use the voice entry box.
+
+## Tests
+
+Run `npm test` with Python 3 and Node.js 22 or later. The tests use simulated inputs and do not start any desktop applications.
 
 ## Layout
 
@@ -50,11 +54,4 @@ Requirements: macOS (Apple Silicon), Python 3.9+, Docker.
 
 - Agent Screen relies on **private macOS APIs** (SkyLight / CGVirtualDisplay and friends). A macOS update may break it, and App Store distribution is not possible.
 - The virtual-display form needs the Screen Recording and Accessibility permissions. Without them, that tile shows an error and only the browser form works.
-- Spoken replies need a local Irodori TTS server; without one, everything still works silently.
-
-## Credits and licence
-
-- Screen-operation design: [Freefall](https://github.com/walidboulanouar/freefall) (MIT) — the model-agnostic voice + screen agent design this prototype builds on.
-- Virtual displays and background input: [Agent Screen](https://github.com/Fanzzzd/agent-screen) (MIT). The background-input recipe originates from [trycua/cua](https://github.com/trycua/cua) (MIT).
-- Speech synthesis: Irodori TTS (local stack, separate project).
-- The code in this repository is MIT licensed (see `LICENSE`).
+- If neither speech service is available, read replies in the call transcript.
