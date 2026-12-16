@@ -12,14 +12,14 @@ async function post(path, body, signal) {
   if (!response.ok) throw Error(path);
   return response.json();
 }
-function interrupt(keepResults = false) {
+function interrupt() {
   epoch++;
   playing?.stop();
   window.speechSynthesis?.cancel();
   playing = null;
   queue = Promise.resolve();
   for (const event of pendingSpeech.values()) {
-    if (event.started && event.kind !== 'decision' && !(keepResults && event.kind === 'result')) pendingSpeech.delete(event.id);
+    if (event.started && event.kind !== 'decision') pendingSpeech.delete(event.id);
     else event.started = event.queued = false;
   }
 }
@@ -98,19 +98,24 @@ const newClient = () => window.crypto?.randomUUID?.() || String(Math.random());
 let client = newClient();
 let sequence = 0, latestSent = 0;
 const awaitingReply = new Set();
+let announceStop = false;
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
   if (value.session !== clock.session) last = 0;
   if (value.barrier > clock.barrier) {
     pendingSpeech.clear();
-    for (const id of awaitingReply) {
-      if (value.stop_origin?.[0] !== client || value.stop_origin[1] !== id) awaitingReply.delete(id);
-    }
+    awaitingReply.clear();
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
     interrupt();
+    announceStop = false;
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) {
+      reply.textContent = labels.stopped;
+      if (speaking) announceStop = true;
+      else say(labels.stopped);
+    }
   }
   clock = value;
 }
@@ -119,7 +124,8 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
   interrupt();
   const turn = epoch;
   const caller = client;
-  if (clock.stop_origin?.[0] === client && version >= clock.barrier) awaitingReply.delete(clock.stop_origin[1]);
+  try { context ||= new AudioContext({sampleRate:16000}); } catch { reply.textContent = labels.silent; }
+  announceStop = false;
   latestSent = Math.max(latestSent, number);
   awaitingReply.add(number);
   try {
@@ -131,27 +137,19 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     const result = await post('/voice', JSON.stringify(payload), AbortSignal.timeout(10000));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     observeGeneration(result);
-    const currentStop = result.stopped_all && caller === client && awaitingReply.has(number) &&
-      result.session === clock.session && result.barrier === clock.barrier;
     if (!result.ok) {
       if (caller === client && number === latestSent && result.barrier === clock.barrier &&
           (turn === epoch || clock.stop_origin?.[0] !== client)) reply.textContent = labels.failed;
       return;
     }
-    if (!currentStop && (turn !== epoch || result.generation < clock.generation)) return;
-    if (result.stopped_all && turn !== epoch && !speaking) interrupt(true);
+    if (turn !== epoch || result.generation < clock.generation) return;
     reply.textContent = result.reply;
     if (speaking) return;
     const playback = epoch;
-    if (!context) context = new AudioContext({sampleRate:16000});
     await context.resume();
     if (!speaking && playback === epoch) say(result.reply);
   } catch {
-    if (caller !== client || !awaitingReply.has(number)) return;
-    const stopped = clock.stop_origin?.[0] === caller && clock.stop_origin[1] === number;
-    if (!stopped && number !== latestSent) return;
-    reply.textContent = stopped ? labels.stopped : labels.failed;
-    if (stopped && !speaking) say(labels.stopped);
+    if (caller === client && awaitingReply.has(number) && number === latestSent) reply.textContent = labels.failed;
   } finally {
     awaitingReply.delete(number);
   }
@@ -193,6 +191,7 @@ function showEvents(events) {
   }
 }
 function hangup() {
+  announceStop = false;
   awaitingReply.clear();
   acknowledged = {};
   failedDecision = spokenDecision = null;
@@ -239,6 +238,10 @@ phone.onclick = async () => {
       const audio = new Blob(chunks);
       chunks = [];
       speaking = false;
+      if (announceStop) {
+        announceStop = false;
+        say(labels.stopped);
+      }
       const session = stream, captured = generation, target = decision, stamp = version, order = number;
       if (captured !== stopGeneration) return;
       recognizing++;

@@ -344,10 +344,10 @@ def stop_target(text):
     phrase = re.sub(r"\bplease\b", "", phrase)
     phrase = re.sub(r"\s+", "", phrase)
     phrase = re.sub(r"[,、。.!?]+(?=ください|して)", "", phrase)
-    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
-    phrase = re.sub(r"(^|[;,、。.!?])stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
-    phrase = re.sub(r"(^|[;,、。.!?])((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
     phrase = re.sub(r"(止めて|とめて|停止|ストップ)(?:して)?(?:ください)?", r"\1", phrase)
+    phrase = re.sub(r"(?<=stop)[,、。.!?]+(?=all|everything)", "", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?]|(?<=stop[abc])|(?<=stopagent[abc]))stop[,、。.!?]+(?=(?:agent)?[abc])", r"\1stop", phrase)
+    phrase = re.sub(r"(^|[;,、。.!?]|(?<=止めて)|(?<=停止)|(?<=とめて)|(?<=ストップ))((?:agent|エージェント)?(?:[abc]|[エビシ]ー|全部|全員|すべて|全体|全)(?:の方|の作業)?(?:だけ)?[をは]?)[,、。.!?]+(?=stop|止めて|とめて|停止|ストップ)", r"\1\2", phrase)
     phrase = re.sub(r"((?:agent)?[abc]stop)(?=stop(?:all|everything))", r"\1;", phrase)
     phrase = re.sub(r"(^|[;,、。.!?])(?:stop(?:all|everything|(?:agent)?[abc])){2,}",
                     lambda match: re.sub(r"(?<=[abcgl])(?=stop)", ";", match[0]), phrase)
@@ -510,10 +510,12 @@ class Handler(BaseHTTPRequestHandler):
                 turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
                 if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})
-                if turn and data.get("manual") is True and stop_target(data["text"]) == "all":
-                    if sequence_id <= WALL.last_global_stop.get(client, -1):
+                if turn and stop_target(data["text"]) == "all":
+                    if sequence_id <= WALL.last_global_stop.get(client, -1) or any(
+                            owner == client and order > sequence_id for owner, order in WALL.started_by.values()):
                         return self._json({"ok": False, **WALL.clock()})
-                    captured = WALL.generation
+                    if data.get("manual") is True:
+                        captured = WALL.generation
                 if captured < WALL.barrier:
                     return self._json({"ok": False, **WALL.clock()})
                 before = WALL.generation
