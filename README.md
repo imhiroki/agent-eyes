@@ -24,11 +24,9 @@ dict plus `AGENT_EYES_LANG=<locale>` (a Japanese locale ships as a sample).
 
 ## Running it
 
-Use Python 3.9 or newer. A and B require Agent Screen on Apple Silicon with macOS 15 or newer. Virtual displays share your login and provide no OS sandbox. C requires a dedicated Chromium instance. The example uses Docker.
+Use Python 3.9 or newer. A and B are drawn inside the server and never open an application. C requires a dedicated Chromium instance. The example uses Docker.
 
-1. Install Agent Screen (for the virtual-display form)
-   - Install the official DMG from https://github.com/Fanzzzd/agent-screen/releases into `/Applications`.
-   - On first run, grant **Screen Recording** and **Accessibility** in Agent Screen's settings screen (macOS only lets the user grant these in person).
+1. A and B need no setup. Skip step 2 if you only want those two.
 2. Start the Chromium used by the browser form
    ```sh
    docker run -d --name agent-eyes-chrome -p 127.0.0.1:9224:9222 zenika/alpine-chrome \
@@ -47,7 +45,8 @@ Run `npm test` with Python 3 and Node.js 22 or later. The tests use simulated in
 ## Layout
 
 - `agent_eyes/server.py` — the workspace view (tiles, synthetic pointers, viewpoint stream, voice entry)
-- `agent_eyes/worker.py` — a worker on an Agent Screen virtual display (over MCP, background input only)
+- `agent_eyes/demo.py` — the built-in A and B tiles (scripted work drawn as SVG)
+- `agent_eyes/worker.py` — an optional adapter for an Agent Screen virtual display (over MCP, background input only), unused by the demo
 - `agent_eyes/browser_worker.py` — a worker driving the dedicated Chromium over CDP (in-page synthetic cursor)
 - `agent_eyes/strings.py` — externalised UI/narration strings (English canonical, locale-ready)
 - `agent_eyes/mcp_client.py` / `agent_eyes/cdp.py` — minimal dependency-free clients
@@ -55,5 +54,5 @@ Run `npm test` with Python 3 and Node.js 22 or later. The tests use simulated in
 ## Notes
 
 - Agent Screen relies on **private macOS APIs** (SkyLight / CGVirtualDisplay and friends). A macOS update may break it, and App Store distribution is not possible.
-- The virtual-display form needs the Screen Recording and Accessibility permissions. Without them, that tile shows an error and only the browser form works.
+- The optional Agent Screen adapter needs Apple Silicon, macOS 15 or newer, and the Screen Recording and Accessibility permissions. It shares your login and provides no OS sandbox.
 - If neither speech service is available, read replies in the call transcript.

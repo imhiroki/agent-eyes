@@ -1,4 +1,5 @@
 """agent-eyes local call and workspace server."""
+import hashlib
 import json
 import re
 import secrets
@@ -12,7 +13,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .worker import Worker
+from .demo import DemoWorker
 from .browser_worker import BrowserWorker
 
 TTS_URL = os.getenv("AGENT_EYES_TTS_URL")
@@ -53,8 +54,8 @@ def speak(text):
 class Wall:
     def __init__(self):
         self.workers = {
-            "a": Worker("a", "Claude-A", "#ff7847", emit),
-            "b": Worker("b", "Codex-B", "#47c2ff", emit),
+            "a": DemoWorker("a", "Claude-A", "#ff7847", emit),
+            "b": DemoWorker("b", "Codex-B", "#47c2ff", emit),
             "c": BrowserWorker("c", "Browser-C", "#7dff8a", emit),
         }
 
@@ -257,9 +258,10 @@ HTML = r"""<!doctype html>
   .tile h2{font-size:14px;margin:0 0 6px}
   .screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/10}
   .screen img{width:100%;height:100%;object-fit:contain;display:block}
-  .ptr{position:absolute;width:0;height:0;pointer-events:none;transition:left .5s ease,top .5s ease;z-index:5}
+  .ptr{position:absolute;inset:0;pointer-events:none;transform:translate(50%,50%);transition:transform .12s cubic-bezier(.22,.61,.36,1);will-change:transform;z-index:5}
+  #ptr-c{transition:transform .35s ease-out}
   .ptr .tri{width:0;height:0;border-left:10px solid;border-top:10px solid;border-right:10px solid transparent;border-bottom:10px solid transparent}
-  .ptr .tag{color:#fff;border-radius:8px;padding:1px 7px;font-size:11px;margin-left:12px;white-space:nowrap}
+  .ptr .tag{color:#fff;border-radius:8px;padding:1px 7px;font-size:11px;margin-left:12px;white-space:nowrap;width:max-content;transition:transform .12s cubic-bezier(.22,.61,.36,1)}
   .status{font-size:12px;color:#9aa7b4;margin-top:6px;min-height:16px}
   .bar{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
   button{background:#1d2635;color:#e8ecf1;border:1px solid #3a465c;border-radius:8px;padding:7px 12px;cursor:pointer}
@@ -302,6 +304,13 @@ for (const [slot, info] of Object.entries(SLOTS)) {
   grid.appendChild(d);
 }
 @script
+function movePointer(slot, x, y) {
+  const pointer = document.getElementById('ptr-'+slot);
+  pointer.style.transform = `translate(${x*100}%,${y*100}%)`;
+  // Near the right or bottom edge the name moves to the other side of the tip.
+  pointer.lastElementChild.style.transform =
+    `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
+}
 async function refresh(){
   const s = await (await fetch('/status')).json();
   if (s.generation < clock.generation) return;
@@ -310,13 +319,48 @@ async function refresh(){
   activeDecision = s.decision_id;
   document.querySelector('#decision').hidden = !activeDecision;
   for (const [slot,w] of Object.entries(s.workers)){
-    document.getElementById('img-'+slot).src = '/shot/'+slot+'.png?'+Date.now();
     document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
-    const p = document.getElementById('ptr-'+slot);
-    p.style.left = (w.pointer.x*100)+'%'; p.style.top = (w.pointer.y*100)+'%';
   }
+  document.getElementById('img-c').src = '/shot/c.png?'+Date.now();
+  movePointer('c', s.workers.c.pointer.x, s.workers.c.pointer.y);
   showEvents(s.events);
 }
+async function preview(slot) {
+  const started = performance.now();
+  let interval = 500;
+  try {
+    if (document.hidden) return;
+    const response = await fetch('/preview/'+slot, {signal: AbortSignal.timeout(5000)});
+    if (!response.ok) return;
+    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
+    showFrame(slot, response.headers.get('ETag'), await response.blob());
+    interval = response.headers.get('X-Preview-State') === 'working' ? 1000/24 : 250;
+  } catch {  // The last good frame stays up; poll() reports a lost connection.
+  } finally {
+    setTimeout(preview, Math.max(0, interval - (performance.now() - started)), slot);
+  }
+}
+const decoding = {}, drawn = {};
+async function showFrame(slot, tag, blob) {
+  if (decoding[slot] || drawn[slot] === tag) return;
+  decoding[slot] = true;
+  const url = URL.createObjectURL(blob);
+  try {
+    const frame = new Image();
+    frame.src = url;
+    await frame.decode();
+    const shown = document.getElementById('img-'+slot);
+    frame.id = shown.id;
+    shown.replaceWith(frame);
+    drawn[slot] = tag;
+  } catch {  // Keep the last good frame; the next poll retries.
+  } finally {
+    URL.revokeObjectURL(url);
+    decoding[slot] = false;
+  }
+}
+preview('a');
+preview('b');
 async function poll() {
   try {
     await refresh();
@@ -425,6 +469,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif re.fullmatch(r"/preview/[ab]|/shot/[ab](?:\..*)?", self.path):
+            w = WALL.workers[self.path.split("/")[2][0]]
+            image, pointer = w.svg, w.pointer
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(image)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("ETag", f'"{hashlib.sha256(image).hexdigest()}"')
+            self.send_header("X-Preview-State", w.status)
+            self.send_header("X-Pointer-X", f"{pointer['x']:.5f}")
+            self.send_header("X-Pointer-Y", f"{pointer['y']:.5f}")
+            try:
+                self.end_headers()
+                self.wfile.write(image)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the viewer closed or reloaded the page
         elif self.path.startswith("/shot/"):
             slot = self.path.split("/")[2].split(".")[0]
             w = WALL.workers.get(slot)

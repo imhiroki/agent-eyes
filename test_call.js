@@ -79,6 +79,51 @@ test('a slow status request must finish before the next poll', async () => {
   assert.equal(scheduled.length, 1);
 });
 
+test('previews keep polling through slow or broken frames and rest while hidden', async () => {
+  const source = readFileSync('agent_eyes/server.py', 'utf8');
+  const code = source.slice(source.indexOf('function movePointer('), source.indexOf('</script>'));
+  const timers = [], requests = [], decodes = [], swapped = [], revoked = [], pointer = {}, name = {};
+  const runtime = {
+    AbortSignal, performance: {now: () => 0},
+    document: {hidden: false, getElementById: id => (
+      {id, style: pointer, lastElementChild: {style: name}, replaceWith: frame => swapped.push(frame)})},
+    Image: class { decode() { return new Promise((resolve, reject) => decodes.push({resolve, reject})); } },
+    URL: {createObjectURL: () => 'blob:1', revokeObjectURL: url => revoked.push(url)},
+    fetch: path => new Promise(resolve => requests.push({path, resolve})),
+    setTimeout: (callback, delay) => timers.push(Math.round(delay)),
+  };
+  vm.runInNewContext(code, runtime);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const poll = async (state, x, ok = true) => {
+    const headers = {'X-Preview-State': state, 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: 'same'};
+    runtime.preview('a');
+    await settle();
+    requests.at(-1).resolve({ok, headers:{get: key => headers[key]}, blob: async () => ({})});
+    await settle();
+  };
+  await settle();  // /status stays unanswered throughout
+  assert.deepEqual(requests.map(request => request.path), ['/preview/a', '/preview/b', '/status']);
+  await poll('working', '0.25');
+  assert.deepEqual([pointer.transform, name.transform], ['translate(25%,25%)', 'translate(0px,0px)']);
+  await poll('working', '0.875');
+  assert.deepEqual([pointer.transform, name.transform],
+    ['translate(87.5%,87.5%)', 'translate(calc(-100% - 40px),calc(-100% - 22px))']);
+  assert.deepEqual([decodes.length, swapped.length, timers], [1, 0, [42, 42]]);
+  decodes[0].reject(new Error('broken frame'));
+  await settle();
+  await poll('working', '0.5');
+  decodes[1].resolve();
+  await settle();
+  assert.deepEqual([swapped.map(frame => frame.id), revoked.length, timers[2]], [['img-a'], 2, 42]);
+  await poll('done', '0.5');
+  assert.deepEqual([decodes.length, timers[3]], [2, 250]);
+  await poll('working', '0.5', false);
+  runtime.document.hidden = true;
+  runtime.preview('a');
+  await settle();
+  assert.deepEqual([requests.length, timers.slice(4)], [8, [500, 500]]);
+});
+
 test('a narrower or negated request preserves a pending global stop', async () => {
   for (const text of ['Bを一時停止', 'stop B', '全部止めないで']) {
     const {commands, recognitions, runtime} = await utterances();
