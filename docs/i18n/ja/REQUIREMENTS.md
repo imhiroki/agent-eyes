@@ -1,6 +1,6 @@
 # agent-eyes デモ要件の抜粋
 
-[英語原文（0fc79f2）](https://github.com/imhiroki/agent-eyes/blob/0fc79f2/docs/REQUIREMENTS.md) の音声・操作・構成に関する抜粋訳です。
+[英語原文（835d465）](https://github.com/imhiroki/agent-eyes/blob/835d465/docs/REQUIREMENTS.md) の音声・操作・構成に関する抜粋訳です。
 
 以下は目標仕様です。現行デモは固定の作業を実行し、オフライン画面で承認を確認します。外部送信を保留する試験は未実装です。
 
@@ -8,6 +8,6 @@
 
 発話中でも声で割り込み、進捗を聞いたり、Aだけ、または全体を止めたりできること。2画面のポインターが利用者の操作を妨げずに動くこと。外部操作の前に声で確認し、明示的な返答を待つ。試作では、オフラインのデモ画面で詳細を開く前に確認する。
 
-仮想画面と背景入力にはAgent Screenを使う。代替候補のcua-driverもmacOSの非公開APIに依存するため、MCPの背後で交換できるようにする。ブラウザはバージョンを固定したbrowser-use、専用のローカルChromium、自前のLLMを組み合わせる。代替はStagehand。Freefallは設計のみ参考にし、AGPLのSkyvernは採用しない。
+仮想画面と背景入力にはAgent Screenを使う（ネイティブアダプタに限る。台本で動くA/Bのデモ画面はメモリ上に描き、デスクトップアプリを開かない）。代替候補のcua-driverもmacOSの非公開APIに依存するため、MCPの背後で交換できるようにする。ブラウザはバージョンを固定したbrowser-use、専用のローカルChromium、自前のLLMを組み合わせる。代替はStagehand。Freefallは設計のみ参考にし、AGPLのSkyvernは採用しない。
 
 既存の音声常駐サービス、本番タブ、監視は変更しない。秘密情報と参照音声はリポジトリの外に置く。

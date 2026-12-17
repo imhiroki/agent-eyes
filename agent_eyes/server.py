@@ -1,4 +1,5 @@
 """agent-eyes local call and workspace server."""
+import hashlib
 import json
 import re
 import secrets
@@ -12,7 +13,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .worker import Worker
+from .demo import DemoWorker
 from .browser_worker import BrowserWorker
 
 TTS_URL = os.getenv("AGENT_EYES_TTS_URL")
@@ -53,8 +54,8 @@ def speak(text):
 class Wall:
     def __init__(self):
         self.workers = {
-            "a": Worker("a", "Claude-A", "#ff7847", emit),
-            "b": Worker("b", "Codex-B", "#47c2ff", emit),
+            "a": DemoWorker("a", "Claude-A", "#ff7847", emit),
+            "b": DemoWorker("b", "Codex-B", "#47c2ff", emit),
             "c": BrowserWorker("c", "Browser-C", "#7dff8a", emit),
         }
 
@@ -63,6 +64,7 @@ class Wall:
         self.session = self.generation = self.barrier = time.time_ns() // 1000
         self.stop_origin = None
         self.stop_watermark = {}
+        self.event_floor = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -73,7 +75,8 @@ class Wall:
     def clock(self):
         with self.lock:
             return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
-                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
+                    "stop_origin": self.stop_origin, "started": self.started_at.copy(),
+                    "event_floor": self.event_floor.copy()}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -98,9 +101,13 @@ class Wall:
         self.generation += 1
         self.started_by.pop(slot, None)
         self.started_at[slot] = self.generation
+        with EVENTS_LOCK:
+            self.event_floor[slot] = sequence
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
+        if isinstance(worker, DemoWorker):
+            worker.reset_preview()
         try:
             threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
         except RuntimeError:
@@ -219,7 +226,7 @@ class Wall:
                 return ". ".join(slot.upper() + " " + t("paused" if self.workers[slot].lane.paused.is_set() else self.workers[slot].status) for slot in slots)
         if any(word in low for word in ("status", "progress", "whereareyou", "howis", "進捗", "どこまで", "状況")):
             with EVENTS_LOCK:
-                latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view"}
+                latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view" and e["id"] > self.event_floor.get(e["slot"], 0)}
             return ". ".join(slot.upper() + " " + (latest.get(slot, t("working"))
                              if self.workers[slot].status == "working"
                              else t(self.workers[slot].status)) for slot in slots)
@@ -257,9 +264,10 @@ HTML = r"""<!doctype html>
   .tile h2{font-size:14px;margin:0 0 6px}
   .screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/10}
   .screen img{width:100%;height:100%;object-fit:contain;display:block}
-  .ptr{position:absolute;width:0;height:0;pointer-events:none;transition:left .5s ease,top .5s ease;z-index:5}
+  .ptr{position:absolute;inset:0;pointer-events:none;transform:translate(50%,50%);transition:transform .12s cubic-bezier(.22,.61,.36,1);will-change:transform;z-index:5}
+  #ptr-c{transition:transform .35s ease-out}
   .ptr .tri{width:0;height:0;border-left:10px solid;border-top:10px solid;border-right:10px solid transparent;border-bottom:10px solid transparent}
-  .ptr .tag{color:#fff;border-radius:8px;padding:1px 7px;font-size:11px;margin-left:12px;white-space:nowrap}
+  .ptr .tag{color:#fff;border-radius:8px;padding:1px 7px;font-size:11px;margin-left:12px;white-space:nowrap;width:max-content;transition:transform .12s cubic-bezier(.22,.61,.36,1)}
   .status{font-size:12px;color:#9aa7b4;margin-top:6px;min-height:16px}
   .bar{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
   button{background:#1d2635;color:#e8ecf1;border:1px solid #3a465c;border-radius:8px;padding:7px 12px;cursor:pointer}
@@ -302,21 +310,88 @@ for (const [slot, info] of Object.entries(SLOTS)) {
   grid.appendChild(d);
 }
 @script
-async function refresh(){
-  const s = await (await fetch('/status')).json();
+function movePointer(slot, x, y) {
+  const pointer = document.getElementById('ptr-'+slot);
+  pointer.style.transform = `translate(${x*100}%,${y*100}%)`;
+  pointer.lastElementChild.style.transform =
+    `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
+}
+let refreshing = null, labelStarted = {};
+function refresh(){return refreshing ??= readStatus().finally(()=>{refreshing=null;});}
+async function readStatus(){
+  const s = await (await fetch('/status', {signal: AbortSignal.timeout(5000)})).json();
   if (s.generation < clock.generation) return;
   observeGeneration(s);
   if (activeDecision !== s.decision_id) spokenDecision = null;
   activeDecision = s.decision_id;
   document.querySelector('#decision').hidden = !activeDecision;
   for (const [slot,w] of Object.entries(s.workers)){
-    document.getElementById('img-'+slot).src = '/shot/'+slot+'.png?'+Date.now();
     document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
-    const p = document.getElementById('ptr-'+slot);
-    p.style.left = (w.pointer.x*100)+'%'; p.style.top = (w.pointer.y*100)+'%';
   }
+  labelStarted = s.started;
+  document.getElementById('img-c').src = '/shot/c.png?'+Date.now();
+  movePointer('c', s.workers.c.pointer.x, s.workers.c.pointer.y);
   showEvents(s.events);
 }
+function onTaskClock(started) {  // called before clock advances, so a /voice start hides the old run at once
+  for (const slot of ['a', 'b']) if (started[slot] !== clock.started?.[slot]) {
+    document.getElementById('img-'+slot).style.visibility = 'hidden';  // until the new run's first frame decodes
+    frames[slot].drawn = null;
+  }
+}
+async function preview(slot) {
+  const started = performance.now();
+  let interval = 500;
+  try {
+    if (document.hidden) return;
+    const response = await fetch('/preview/'+slot, {signal: AbortSignal.timeout(5000)});
+    if (!response.ok) return;
+    const frameClock = JSON.parse(response.headers.get('X-Clock'));
+    interval = response.headers.get('X-Preview-State') === 'working' ? 1000/24 : 250;
+    const start = frameClock.started[slot];
+    frames[slot].latestStart = Math.max(frames[slot].latestStart ?? 0, start);
+    // A frame shows only for the run the status labels describe; /voice can advance the clock before them.
+    if (labelStarted[slot] === undefined || start > labelStarted[slot]) await refresh();
+    if (outdated(slot, start)) return;
+    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
+    showFrame(slot, response.headers.get('ETag'), await response.blob(), start);
+  } catch {  // The last good frame stays up; poll() reports a lost connection.
+  } finally {
+    setTimeout(preview, Math.max(0, interval - (performance.now() - started)), slot);
+  }
+}
+const frames = {a: {}, b: {}};
+const outdated = (slot, start) =>
+  start < clock.started?.[slot] || start < frames[slot].latestStart || start !== labelStarted[slot];
+function showFrame(slot, tag, blob, start) {
+  const state = frames[slot];
+  state.next = {tag, blob, start};
+  if (!state.decoding) drawFrames(slot, state);
+}
+async function drawFrames(slot, state) {
+  state.decoding = true;
+  for (let next; (next = state.next);) {
+    state.next = null;
+    if (next.tag === state.drawn || outdated(slot, next.start)) continue;
+    const url = URL.createObjectURL(next.blob);
+    try {
+      const frame = new Image();
+      frame.src = url;
+      await frame.decode();
+      if (outdated(slot, next.start)) continue;
+      const shown = document.getElementById('img-'+slot);
+      frame.id = shown.id;
+      shown.replaceWith(frame);
+      state.drawn = next.tag;
+    } catch {  // Keep the last good frame; the queued or next frame retries.
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  state.decoding = false;
+}
+preview('a');
+preview('b');
 async function poll() {
   try {
     await refresh();
@@ -425,6 +500,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif re.fullmatch(r"/preview/[ab]|/shot/[ab](?:\..*)?", self.path):
+            w = WALL.workers[self.path.split("/")[2][0]]
+            with WALL.lock:
+                image, pointer = w.svg, w.pointer
+                clock = json.dumps(WALL.clock())  # ASCII-only, so stop_origin is safe in a header
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(image)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("ETag", f'"{hashlib.sha256(image).hexdigest()}"')
+            self.send_header("X-Clock", clock)
+            self.send_header("X-Preview-State", w.status)
+            self.send_header("X-Pointer-X", f"{pointer['x']:.5f}")
+            self.send_header("X-Pointer-Y", f"{pointer['y']:.5f}")
+            try:
+                self.end_headers()
+                self.wfile.write(image)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the viewer closed or reloaded the page
         elif self.path.startswith("/shot/"):
             slot = self.path.split("/")[2].split(".")[0]
             w = WALL.workers.get(slot)
@@ -453,17 +547,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
         elif self.path == "/status":
             workers = {}
-            with EVENTS_LOCK:
-                evs = list(EVENTS)
-            for slot, w in WALL.workers.items():
-                last = [e["text"] for e in evs if e["slot"] == slot]
-                workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
-                                 "last_view": last[-1] if last else ""}
-            decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
-            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **WALL.clock()})
+            with WALL.lock:  # always before EVENTS_LOCK, so labels, events and clock describe one moment
+                with EVENTS_LOCK:
+                    evs = list(EVENTS)
+                for slot, w in WALL.workers.items():
+                    last = [e["text"] for e in evs if e["slot"] == slot and e["id"] > WALL.event_floor.get(slot, 0)]
+                    workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
+                                     "last_view": last[-1] if last else ""}
+                decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
+                clock = WALL.clock()
+            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **clock})
         elif self.path == "/events":
             with EVENTS_LOCK:
-                self._json({"events": list(EVENTS)})
+                evs = list(EVENTS)
+            self._json({"events": evs})
         else:
             self.send_response(404)
             self.end_headers()

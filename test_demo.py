@@ -2,6 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from agent_eyes import server
 from agent_eyes.server import Wall
 from agent_eyes.strings import STRINGS, t
 from agent_eyes.worker import McpError
@@ -34,6 +35,35 @@ class Demo(unittest.TestCase):
         self.wall.route_voice("stop all")
         self.assertTrue(b.lane.busy.acquire(timeout=1))
         self.assertEqual(b.status, "stopped")
+
+    def test_start_resets_stale_preview(self):
+        for slot in "ab":
+            worker = self.wall.workers[slot]
+            idle, worker.svg = worker.svg, b"<svg>stale</svg>"
+            with patch("agent_eyes.server.EVENTS", []), patch("threading.Thread.start"):
+                server.emit(slot, "view", "old run")
+                self.assertTrue(self.wall.run_task(slot, "report"))
+                self.assertEqual(worker.svg, idle)
+                self.assertEqual(self.wall.route_voice(f"how is {slot.upper()} doing?"), f"{slot.upper()} {t('working')}")
+
+    def test_scripted_calculation_stays_in_memory_and_stops_mid_glide(self):
+        b = self.wall.workers["b"]
+        wait, glide = b.lane.wait, b._glide
+        b.lane.wait = lambda seconds=0: wait(0)
+        def stop_while_gliding(*target):
+            b.lane.wait = lambda seconds=0: (b.lane.cancel.set(), wait(0))
+            glide(*target)
+        with patch("subprocess.Popen", side_effect=AssertionError("launched")), \
+                patch("agent_eyes.worker.McpClient", side_effect=AssertionError("launched")):
+            for status in ("done", "stopped"):
+                self.assertTrue(self.wall.run_task("b", "calc"))
+                self.assertTrue(b.lane.busy.acquire(timeout=5))
+                b.lane.busy.release()
+                self.assertEqual(b.status, status)
+                if status == "done":
+                    self.assertIn("384", server.EVENTS[-1]["text"])
+                    self.assertIn(b"384", b.svg)
+                    b._glide = stop_while_gliding
 
     def test_decision(self):
         c = self.wall.workers["c"]

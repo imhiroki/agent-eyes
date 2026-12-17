@@ -1,8 +1,8 @@
 # agent-eyes
 
-[英語原文（401d8ef）](https://github.com/imhiroki/agent-eyes/blob/401d8ef/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
+[英語原文（6be1ffe）](https://github.com/imhiroki/agent-eyes/blob/6be1ffe/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
 
-AとBにはmacOS 15以降のApple Silicon搭載MacとAgent Screenが必要です。仮想画面では同じユーザーアカウントを使います。Cには専用のChromiumを使います。
+AとBの画面はサーバー内で描画し、アプリは起動しません。Cには専用のChromiumを使います。
 
 [英語版](../../../README.md) · [デモ要件](REQUIREMENTS.md) · [構想](concept.md)
 
@@ -14,11 +14,9 @@ whisper.cppをインストールし、環境変数 `AGENT_EYES_MODEL` に多言�
 
 ## 動かし方
 
-Apple Silicon搭載のMacとPython 3.9以上を使います。ブラウザの起動例ではDockerを使います。
+Python 3.9以上を使います。ブラウザの起動例ではDockerを使います。
 
-1. Agent Screen を入れる（仮想ディスプレイ形態用）
-   - 公式 DMG を https://github.com/Fanzzzd/agent-screen/releases から入れて `/Applications` へ。
-   - 初回は Agent Screen の設定画面で「画面収録」と「アクセシビリティ」の許可が必要です（macOS の仕様上、ユーザー本人の操作でのみ許可できます）。
+1. AとBに準備は要りません。この2つだけを使う場合は手順2を省けます。
 2. ブラウザ形態用の Chromium を立てる
    ```sh
    docker run -d --name agent-eyes-chrome -p 127.0.0.1:9224:9222 zenika/alpine-chrome \

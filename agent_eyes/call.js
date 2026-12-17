@@ -107,6 +107,7 @@ function announceStop(text, number, slot, generation) {
   if (speaking) stopNotices.push({text, slot, generation});
   else say(text);
 }
+const stale = event => typeof event.id === 'number' && event.id <= (clock.event_floor?.[event.slot] ?? 0);
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
   if (value.session !== clock.session) last = 0;
@@ -119,9 +120,11 @@ function observeGeneration(value) {
     stopGeneration++;
     interrupt();
     stopNotices.length = 0;
-    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped, value.stop_origin[1]);
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped_all || labels.stopped, value.stop_origin[1]);
   }
+  if (typeof onTaskClock === 'function' && value.started) onTaskClock(value.started);
   clock = value;
+  for (const event of pendingSpeech.values()) if (stale(event)) pendingSpeech.delete(event.id);
 }
 async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence, urgent = false) {
   if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
@@ -177,7 +180,7 @@ function showEvents(events) {
   last = pending.at(-1)?.id ?? last;
   const priority = {decision: 0, result: 1, summary: 2, view: 3, error: 4};
   for (const event of pending.sort((a,b) => priority[a.kind] - priority[b.kind])) {
-    if (!listening || event.kind === 'error' || event.kind === 'decision') continue;
+    if (!listening || stale(event) || event.kind === 'error' || event.kind === 'decision') continue;
     if (event.kind === 'view' && events.some(other =>
       other.slot === event.slot && other.id > event.id)) continue;
     pendingSpeech.set(event.id, event);

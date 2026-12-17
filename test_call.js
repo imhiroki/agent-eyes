@@ -79,6 +79,39 @@ test('a slow status request must finish before the next poll', async () => {
   assert.equal(scheduled.length, 1);
 });
 
+test('a restart drops queued and unread speech from the previous run but keeps the log', async () => {
+  const {runtime} = await utterances(0);
+  const spoken = [], log = [], result = (id, slot, text) => ({id, slot, kind: 'result', t: '', text});
+  Object.assign(runtime, {SLOTS: {a: {name: 'A'}, b: {name: 'B'}}, say: text => spoken.push(text)});
+  runtime.document.querySelector = () => ({replaceChildren: (...rows) => log.push(rows.length)});
+  runtime.showEvents([result(1, 'a', 'Stopped')]);  // queued, not yet finished
+  runtime.observeGeneration({session: 0, generation: 1, barrier: 0, event_floor: {a: 1, b: 2}});
+  runtime.showEvents([result(1, 'a', 'Stopped'), result(2, 'b', 'Stopped'), result(3, 'a', 'Done')]);
+  assert.deepEqual([spoken, log], [['A. Stopped', 'A. Done'], [1, 3]]);
+});
+
+test('a new run hides the previous image until its first frame decodes', async () => {
+  let source = readFileSync('agent_eyes/server.py', 'utf8'), elements = {}, decodes = [], started;
+  const runtime = {
+    AbortSignal, labels: {}, activeDecision: null, clock: {generation: 0, started: {a: 1, b: 1}}, observeGeneration() {}, showEvents() {}, setTimeout() {},
+    document: {hidden: true, querySelector: () => ({}), getElementById: id => elements[id] ??= (
+      {id, style: {}, lastElementChild: {style: {}}, replaceWith: frame => { elements[id] = frame; }})},
+    fetch: async () => ({json: async () => ({generation: 0, started, events: [], workers: {c: {pointer: {x: 0, y: 0}}}})}),
+    Image: class { style = {}; decode() { return new Promise((resolve, reject) => decodes.push([resolve, reject])); }
+      replaceWith(frame) { elements[this.id] = frame; } },
+    URL: {createObjectURL: () => '', revokeObjectURL() {}},
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function movePointer('), source.indexOf("preview('a');")), runtime);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const decode = async (start, outcome) => { runtime.showFrame('a', 'same', null, start); await settle(); decodes.shift()[outcome](); await settle(); };
+  started = {a: 1, b: 1}; await runtime.refresh(); await decode(1, 0);
+  const old = elements['img-a'];
+  runtime.onTaskClock(started = {a: 2, b: 1}); assert.equal(old.style.visibility, 'hidden');  // /voice start before /status
+  await runtime.refresh(); await decode(2, 1);  // a failed decode keeps it hidden
+  assert.deepEqual([elements['img-a'], old.style.visibility], [old, 'hidden']);
+  await decode(2, 0); assert.deepEqual([elements['img-a'] !== old, elements['img-a'].style.visibility], [true, undefined]);
+});
+
 test('a narrower or negated request preserves a pending global stop', async () => {
   for (const text of ['Bを一時停止', 'stop B', '全部止めないで']) {
     const {commands, recognitions, runtime} = await utterances();
