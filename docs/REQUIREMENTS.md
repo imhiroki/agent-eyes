@@ -268,7 +268,7 @@ The call is the product's main interface. The loop is: microphone → VAD → sp
 
 - FR-5.4 Give a task: free speech becomes the task for a named agent or the next idle one, with optional lane/model hints.
 - FR-5.5 Ask for progress: "where are you", "how is A doing". The answer is built from agent state and latest viewpoints, not from a model call, and covers each named agent (or all agents) in one or two sentences each.
-- FR-5.6 Stop: "stop A", "stop everything", "pause B", "resume B". These go through a fast path with a phrase grammar per locale (no model call).
+- FR-5.6 Stop: "stop A", "stop everything", "pause B", "resume B". These go through a fast path with a phrase grammar per locale (no model call). A spoken "stop everything" cancels only tasks active at speech onset. Work started during recognition keeps running, including a replacement on the same agent, another client's task and a newer task's pending decision. The acknowledgement names what stopped and what is still running, or says that nothing was left to stop. The Wall button and typed commands stop everything immediately.
 - FR-5.7 Accept a spoken answer only when the last fully spoken decision ID still matches the pending ID at speech onset and execution. Repeat interrupted or replaced prompts before accepting answers. Require an explicit agent and unique pending ID when multiple cards exist. Reject expired and duplicate answers. Answer a decision: "approve", "reject", "do X instead", "let me do it" (manual takeover).
 
 **What the system says (all spoken)**

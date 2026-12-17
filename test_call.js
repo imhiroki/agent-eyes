@@ -365,6 +365,160 @@ test('late stop replies and stale failures cannot replace a newer result', async
   }
 });
 
+test('a spoken stop announces its actual scope once, whichever response arrives first', async () => {
+  for (const first of ['reply', 'poll', 'other']) {
+    const {runtime, recognitions} = await utterances(1);
+    runtime.labels.later_stop = 'Later';
+    const spoken = [];
+    runtime.say = text => spoken.push(text);
+    runtime.fetch = async (_, {body}) => {
+      const {client, sequence} = JSON.parse(body);
+      const result = {ok:true, session:0, generation:1, barrier:1, stopped_all:true,
+        stop_reply:'A Stopped. B Working', stop_origin:[client,sequence]};
+      if (first === 'poll') runtime.observeGeneration(result);
+      if (first === 'other') runtime.observeGeneration({...result, generation:2, barrier:2, stop_reply:'C Stopped', stop_origin:['other',1]});
+      return {ok:true, json:async () => result};
+    };
+    recognitions[0]('stop all');
+    await new Promise(resolve => setImmediate(resolve));
+    // A later stop all makes the per-agent status out of date.
+    assert.deepEqual(spoken, [first === 'other' ? 'Later' : 'A Stopped. B Working'], first);
+  }
+});
+
+test('a stop result that arrives after newer work started is worded as history', async () => {
+  const history = 'Earlier: A Stopped. New work.';
+  for (const path of ['direct', 'poll', 'capture']) {
+    const {runtime, recognitions, processor} = await utterances(path === 'capture' ? 0 : 1);
+    Object.assign(runtime.labels, {earlier_stop: 'Earlier: {text}. New work.', later_stop: 'Later'});
+    const spoken = [];
+    runtime.say = text => spoken.push(text);
+    const shown = () => vm.runInNewContext('reply.textContent', runtime);
+    const stop = {ok:true, session:0, generation:1, barrier:1, stopped_all:true, stop_reply:'A Stopped', started:{a:0}};
+    const restarted = {generation:3, started:{a:3}};
+    if (path === 'capture') {
+      const sample = x => processor.onaudioprocess({inputBuffer:{getChannelData:()=>[x]}});
+      await sample(1);
+      stop.stop_origin = vm.runInNewContext('[client,sequence]', runtime);
+      runtime.observeGeneration(stop);
+      runtime.observeGeneration({...stop, ...restarted});
+      for (let i=0; i<11; i++) await sample(0);
+      assert.deepEqual(spoken, [history]);
+      continue;
+    }
+    let finish;
+    runtime.fetch = (_, {body}) => new Promise(resolve => {
+      const {client, sequence} = JSON.parse(body);
+      stop.stop_origin = [client, sequence];
+      finish = () => resolve({ok:true, json:async () => stop});
+    });
+    recognitions[0]('stop all');
+    await new Promise(resolve => setImmediate(resolve));
+    if (path === 'poll') {
+      runtime.observeGeneration({...stop, ...restarted});
+      assert.equal(shown(), history);
+    } else {
+      runtime.observeGeneration({...stop, generation:2, barrier:2, stop_origin:['other',1]});
+      runtime.fetch = async () => ({ok:true, json:async () => ({...restarted, ok:true, session:0, barrier:2, reply:'Started A'})});
+      await runtime.command('report');
+      assert.equal(shown(), 'Started A');
+    }
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(spoken, path === 'poll' ? [history] : ['Started A', 'Later']);
+    assert.equal(shown(), path === 'poll' ? history : 'Started A');
+  }
+});
+
+test('a late rejected stop keeps the reply to newer work', async () => {
+  for (const restarted of [true, false]) {
+    const {runtime, recognitions} = await utterances(1);
+    Object.assign(runtime.labels, {nothing_to_stop: 'Nothing left', earlier_stop: 'Earlier: {text}. New work.'});
+    const spoken = [];
+    runtime.say = text => spoken.push(text);
+    const state = {session:0, generation:1, barrier:1, started:{a:0}};
+    let finish;
+    runtime.fetch = () => new Promise(resolve => {
+      finish = () => resolve({ok:true, json:async () => ({...state, ok:false, reply:'Nothing left'})});
+    });
+    recognitions[0]('stop all');
+    await new Promise(resolve => setImmediate(resolve));
+    runtime.observeGeneration({...state, stop_origin:['other',1]});
+    if (restarted) {
+      // The server may reject the stop after the newer start, so its generation already includes it.
+      Object.assign(state, {generation:2, started:{a:2}});
+      runtime.fetch = async () => ({ok:true, json:async () => ({...state, ok:true, reply:'Started A'})});
+      await runtime.command('report');
+    }
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(spoken, restarted ? ['Started A', 'Earlier: Nothing left. New work.'] : ['Nothing left']);
+    assert.equal(vm.runInNewContext('reply.textContent', runtime), restarted ? 'Started A' : 'Nothing left');
+  }
+});
+
+test('spoken commands carry the time of the first loud callback', async () => {
+  const {runtime, recognitions, processor} = await utterances(0);
+  let now = 0;
+  runtime.window.performance = {timeOrigin: 1000, now: () => now};
+  for (now of [5.25, 50]) {
+    for (let j=0; j<12; j++, now++) await processor.onaudioprocess({inputBuffer:{getChannelData:()=>[j ? 0 : 1]}});
+  }
+  const requests = [];
+  runtime.fetch = async (_, {body}) => requests.push(JSON.parse(body)) && {ok:false};
+  recognitions[0]('stop all');
+  recognitions[1]('status');
+  await new Promise(resolve => setImmediate(resolve));
+  await runtime.command('stop all');
+  assert.deepEqual(requests.map(request => request.onset), [1005.25, 1050, undefined]);
+});
+
+test('a stop seen during speech drops pending commands but not a stop spoken after it', async () => {
+  // A spoken stop carries its reply and a manual one its time; a manual stop without a time counts as later.
+  for (const [stop, sent] of [[{stop_reply:'A Stopped'}, ['stop all']], [{manual_stop:1}, ['stop all']],
+    [{manual_stop:Date.now() + 1e6}, []], [{}, []]]) {
+    for (const duringCapture of [true, false]) {
+      const {commands, runtime, recognitions, processor} = await utterances(duringCapture ? 0 : 2);
+      const sample = x => processor.onaudioprocess({inputBuffer:{getChannelData:()=>[x]}});
+      if (duringCapture) await sample(1);
+      runtime.observeGeneration({session:0, generation:1, barrier:1, stop_origin:['other',1], ...stop});
+      if (duringCapture) for (let j=0; j<11; j++) await sample(0);
+      else recognitions[1]('report');
+      recognitions[0]?.('stop all');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(commands, sent, JSON.stringify(stop));
+      assert.equal(vm.runInNewContext('recognizing', runtime), 0);
+    }
+  }
+});
+
+test('a stop result is worded again, in its place, when new work starts before it is spoken', async () => {
+  // Without audio the local voice speaks instead; with audio the stop is synthesized again.
+  for (const audio of [undefined, 'audio']) {
+    const {runtime} = await utterances(0);
+    runtime.labels.earlier_stop = 'Earlier: {text}';
+    const rows = [], requests = [];
+    runtime.document.querySelector('#history').prepend = row => rows.push(row.textContent);
+    vm.runInNewContext('context.decodeAudioData = async () => ({})', runtime);
+    let synthesized;
+    runtime.fetch = (path, {body} = {}) => path === 'audio' ? {arrayBuffer: async () => null} : new Promise(resolve => {
+      const first = requests.push(JSON.parse(body).text) === 1;
+      const reply = () => resolve({ok:true, json:async () => ({audio: first ? audio : undefined})});
+      if (first) synthesized = reply;
+      else reply();
+    });
+    const stop = {session:0, generation:1, barrier:1, stop_reply:'A Stopped', started:{a:0}};
+    runtime.observeGeneration({...stop, stop_origin:vm.runInNewContext('[client,sequence]', runtime)});
+    await new Promise(resolve => setImmediate(resolve));
+    runtime.observeGeneration({...stop, generation:2, started:{a:2}});
+    vm.runInNewContext("activeDecision = 'd'; pendingSpeech.set('d', {kind:'decision', decision_id:'d'}); say('Approve?', 'd')", runtime);
+    synthesized();
+    for (let i=0; i<5; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(rows, ['Earlier: A Stopped', 'Approve?']);
+    assert.deepEqual(requests, audio ? ['A Stopped', 'Earlier: A Stopped', 'Approve?'] : ['A Stopped', 'Approve?']);
+  }
+});
+
 test('a stop observed while recording is spoken after capture', async () => {
   const {runtime, processor} = await utterances(0);
   const spoken = [];

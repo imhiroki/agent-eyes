@@ -3,7 +3,7 @@ const reply = document.querySelector('#reply');
 let context, stream, playing, epoch = 0, last = 0, queue = Promise.resolve();
 let listening = false, speaking = false, recognizing = 0;
 let recognition = Promise.resolve();
-let stopGeneration = 0, activeDecision = null;
+let stopGeneration = 0, fullStops = 0, activeDecision = null;
 const pendingSpeech = new Map();
 let spokenDecision = null, failedDecision = null, acknowledged = {};
 
@@ -29,7 +29,7 @@ function record(text) {
   document.querySelector('#history').prepend(row);
 }
 window.speechSynthesis?.getVoices();
-function say(text, id) {
+function say(text, id, fresh = () => text) {
   const valid = () => {
     const event = pendingSpeech.get(id);
     return !id || (event && (event.kind !== 'decision' || event.decision_id === activeDecision));
@@ -48,17 +48,19 @@ function say(text, id) {
     }
     resolve();
   };
-  text = text.replace(/https?:\/\/\S{33,}/g, labels.link).slice(0,200);
+  // Stop results can go stale while speech is synthesized, so the wording is read again before playback.
+  const wording = () => fresh().replace(/https?:\/\/\S{33,}/g, labels.link).slice(0,200);
   const turn = epoch;
-  queue = queue.then(async () => {
+  queue = queue.then(async function play() {
     if (turn !== epoch || !valid()) return;
-
+    text = wording();
     if (document.documentElement.lang === 'en') throw Error('OS speech');
     const result = await post('/say', JSON.stringify({text}));
     if (!result.audio) throw Error('Irodori');
     const data = await (await fetch(result.audio)).arrayBuffer();
     const buffer = await context.decodeAudioData(data);
     if (turn !== epoch || !valid()) return;
+    if (wording() !== text) return play();
     if (id) pendingSpeech.get(id).started = true;
     playing = context.createBufferSource();
     playing.buffer = buffer;
@@ -72,6 +74,7 @@ function say(text, id) {
     });
   }).catch(async () => {
     if (turn !== epoch || !valid()) return;
+    text = wording();
     record(text);
     if (id) reply.textContent = text;
     const local = window.speechSynthesis?.getVoices().find(voice =>
@@ -101,11 +104,22 @@ let awaitingReply = null, confirmedStop = 0;
 const stopNotices = [];
 const pendingStops = new Set();
 let clock = window.initialClock || {session:0, generation:0, barrier:0};
-function announceStop(text, number, slot, generation) {
-  if (number) confirmedStop = number;
-  reply.textContent = text;
+function stopText(text, slot, generation, started = clock.started) {
+  // Its per-agent status is out of date once a later stop all has been observed.
+  if (!slot && generation < clock.barrier) return labels.later_stop;
+  const restarted = slot ? started?.[slot] > generation : Object.values(started || {}).some(start => start > generation);
+  return restarted ? labels.earlier_stop.replace('{text}', () => text) : text;
+}
+function sayStop(text, slot, generation, started) {
+  say(stopText(text, slot, generation, started), undefined, () => stopText(text, slot, generation));
+}
+function announceStop(text, number, slot, generation, started) {
+  if (number) confirmedStop = Math.max(confirmedStop, number);
+  const current = stopText(text, slot, generation, started);
+  // A historical result must not replace the reply to a newer command.
+  if (current === text || number === latestSent) reply.textContent = current;
   if (speaking) stopNotices.push({text, slot, generation});
-  else say(text);
+  else sayStop(text, slot, generation, started);
 }
 function observeGeneration(value) {
   if (value.generation <= clock.generation) return;
@@ -117,14 +131,17 @@ function observeGeneration(value) {
     recognition = Promise.resolve();
     recognizing = 0;
     stopGeneration++;
+    if (!value.stop_reply) fullStops++;
     interrupt();
     stopNotices.length = 0;
-    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped, value.stop_origin[1]);
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) {
+      announceStop(value.stop_reply || labels.stopped, value.stop_origin[1], null, value.barrier, value.started);
+    }
   }
   clock = value;
 }
-async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence, urgent = false) {
-  if (!text.trim() || (capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
+async function command(text, capturedGeneration, decision = activeDecision, version = clock.generation, number = ++sequence, urgent = false, onset) {
+  if (!text.trim() || (!urgent && capturedGeneration !== undefined && capturedGeneration !== stopGeneration)) return;
   if (capturedGeneration === undefined && number > latestSent) interrupt();
   const turn = epoch;
   const caller = client;
@@ -136,16 +153,22 @@ async function command(text, capturedGeneration, decision = activeDecision, vers
     const payload = {text, defer:true, decision_id:decision, client, sequence:number};
     payload.generation = version;
     payload.manual = capturedGeneration === undefined;
-    if (!payload.manual) payload.acknowledged = acknowledged;
+    if (!payload.manual) Object.assign(payload, {acknowledged, onset});
     if (!payload.manual && decision !== activeDecision) payload.decision_id = null;
     const result = await post('/voice', JSON.stringify(payload), AbortSignal.timeout(10000));
     if (capturedGeneration === stopGeneration) Object.assign(acknowledged, result.applied);
     observeGeneration(result);
     if (caller !== client) return;
-    if (result.stopped_all) return;
+    if (result.stopped_all) {
+      if (number > confirmedStop) announceStop(result.stop_reply || labels.stopped, number, null, result.barrier);
+      return;
+    }
     if (!result.ok) {
       if (result.barrier !== clock.barrier) return;
-      if (result.reply && number > confirmedStop) announceStop(result.reply);
+      if (result.reply && number > confirmedStop) {
+        if (result.reply === labels.nothing_to_stop) announceStop(result.reply, number, null, result.barrier);
+        else announceStop(result.reply);
+      }
       else if (!result.reply && number === latestSent && (capturedGeneration === undefined || capturedGeneration === stopGeneration)) reply.textContent = labels.failed;
       return;
     }
@@ -229,7 +252,7 @@ phone.onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
     const input = context.createMediaStreamSource(stream);
     const processor = context.createScriptProcessor(1024, 1, 1);
-    let chunks = [], quiet = 0, generation, decision, version, number;
+    let chunks = [], quiet = 0, generation, full, decision, version, number, onset;
     const inputStream = stream;
     processor.onaudioprocess = async event => {
       if (!listening || inputStream !== stream) return;
@@ -237,9 +260,12 @@ phone.onclick = async () => {
       const loud = samples.reduce((sum,x) => sum+x*x,0)/samples.length > .0004;
       if (!loud && !speaking) return;
       if (!speaking) {
+        const timer = window.performance;
+        onset = timer?.timeOrigin ? timer.timeOrigin + timer.now() : Date.now();
         number = ++sequence;
         version = clock.generation;
         generation = stopGeneration;
+        full = fullStops;
         decision = spokenDecision;
         interrupt();
       }
@@ -251,20 +277,25 @@ phone.onclick = async () => {
       chunks = [];
       speaking = false;
       for (const notice of stopNotices.splice(0)) {
-        if (!notice.slot || clock.started?.[notice.slot] <= notice.generation) say(notice.text);
+        if (!notice.slot || clock.started?.[notice.slot] <= notice.generation) sayStop(notice.text, notice.slot, notice.generation);
       }
       const session = stream, captured = generation, target = decision, stamp = version, order = number;
-      if (captured !== stopGeneration) return;
+      const capturedFull = full, started = stopGeneration, capturedOnset = onset;
+      // A manual stop seen late but made before speech began must not cancel this utterance; without its time, assume after.
+      const stoppedSince = () => capturedFull !== fullStops && !(clock.manual_stop > 0 && clock.manual_stop < capturedOnset);
+      if (stoppedSince()) return;
       recognizing++;
       const response = post('/listen', audio).catch(() => null);
       const previous = recognition;
       const current = response.then(async result => {
         if (!result?.urgent) await previous;
-        if (stream !== session || !listening || captured !== stopGeneration) return;
-        recognizing--;
+        if (stream !== session || !listening) return;
+        if (started === stopGeneration) recognizing--;
+        // Another spoken stop can leave work running that this one still covers.
+        if (stoppedSince() || (captured !== stopGeneration && !result?.urgent)) return;
         if (!result) throw Error('Whisper');
         record("🎙 " + result.text);
-        await command(result.text, captured, target, stamp, order, result.urgent);
+        await command(result.text, captured, target, stamp, order, result.urgent, capturedOnset);
       }).catch(() => { reply.textContent = labels.failed; });
       recognition = Promise.all([previous, current]).then(() => undefined);
     };
