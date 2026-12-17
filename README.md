@@ -1,5 +1,7 @@
 # agent-eyes
 
+[Watch the two-screen demo](docs/demo-60fps.mp4) (11.85 s, silent). This 60 fps video combines recorded tiles from the scripted demo with interpolated pointer motion.
+
 Follow parallel work on separate screens and control it by voice. See the [project concept](docs/concept.md) and [MIT license](LICENSE).
 
 [日本語](docs/i18n/ja/README.md) · [Requirements](docs/REQUIREMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
