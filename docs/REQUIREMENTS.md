@@ -543,7 +543,7 @@ Order matters; each milestone ends with its ACs passing.
 | M | Content | ACs |
 | --- | --- | --- |
 | M0 | Rename to agent-eyes; new layout (§4.5); config, catalogs skeleton, CI with lint, type check, license and secret scans. Replace the spike in place; keep its learnings, not its code shape. | AC-N6.1–N6.3 |
-| M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. | Driver contract fixtures |
+| M1 | Desktop driver timebox (TR-3): Agent Screen two displays + background input; cua-driver behind the same adapter; contract tests. Applies to the native adapter; the scripted A/B demo lanes draw in-memory screens and open no desktop apps. | Driver contract fixtures |
 | M2 | Browser lane: Chromium per agent, browser-use pinned, CDP screencast, pointer overlay, step hooks. | AC-1.2, browser pointer fixtures |
 | M3 | Orchestrator: agent lifecycle, event bus with message keys, usage meter, scripted brain, desktop-lane CLI brain via agent-eyes MCP server. | Event order, overlapping lifetimes, failure isolation and run records with scripted workers |
 | M4 | Gate: CDP request interception, MCP-side classification, stuck detection, decision cards. | Policy fixtures with simulated operator responses |
@@ -571,7 +571,7 @@ Status values: **Confirmed** (decided by the product owner), **Provisional** (ad
 | D9 | Build on existing OSS per layer behind adapters; do not write drivers or execution runtimes. | Confirmed (2026-12-16) | — | — |
 | D10 | This requirements document is publishable; machine-specific facts live in an internal profile that is not committed. | Provisional (2026-12-16) | Keep everything in one internal document. | — |
 | D11 | The voice call is the primary interface: replies, progress, completion and decision requests are spoken (reference voice: local Irodori TTS); text UI is secondary and for the record. | Confirmed (2026-12-16) | — | — |
-| D12 | OSS per layer: Agent Screen (primary) and cua-driver (alternative) behind MCP for the desktop lane; browser-use as a pinned library for the browser lane with local Chromium and the user's own LLM keys (alternative Stagehand); Freefall as prior art only; Skyvern rejected (AGPL); all attribution in THIRD_PARTY_NOTICES.md. | Confirmed (2026-12-16) | A single OSS as the base (none covers all layers). | A driver breaks on an OS update, or a component's license or maintenance changes. |
+| D12 | OSS per layer: Agent Screen (primary) and cua-driver (alternative) behind MCP for the desktop lane (native adapter only; the scripted A/B demo lanes use in-memory screens and no desktop apps); browser-use as a pinned library for the browser lane with local Chromium and the user's own LLM keys (alternative Stagehand); Freefall as prior art only; Skyvern rejected (AGPL); all attribution in THIRD_PARTY_NOTICES.md. | Confirmed (2026-12-16) | A single OSS as the base (none covers all layers). | A driver breaks on an OS update, or a component's license or maintenance changes. |
 
 ### 12.1 Open items
 

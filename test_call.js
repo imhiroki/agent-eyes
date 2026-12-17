@@ -90,40 +90,54 @@ test('previews keep polling through slow or broken frames and rest while hidden'
     Image: class { decode() { return new Promise((resolve, reject) => decodes.push({resolve, reject})); } },
     URL: {createObjectURL: () => 'blob:1', revokeObjectURL: url => revoked.push(url)},
     fetch: path => new Promise(resolve => requests.push({path, resolve})),
-    setTimeout: (callback, delay) => timers.push(Math.round(delay)),
+    setTimeout: (callback, delay, ...args) => timers.push({callback, delay: Math.round(delay), args}),
     clock: {generation: 1, started: {a: 1}}, observeGeneration() {},
   };
   vm.runInNewContext(code, runtime);
+  vm.runInNewContext('labelStarted = clock.started', runtime);  // as if /status had answered
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  const poll = async (state, x, ok = true) => {
+  const answer = async (state, x, ok = true) => {
     const headers = {'X-Preview-State': state, 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: 'same',
                      'X-Clock': JSON.stringify(runtime.clock)};
-    runtime.preview('a');
-    await settle();
-    requests.at(-1).resolve({ok, headers:{get: key => headers[key]}, blob: async () => ({})});
+    requests.findLast(request => request.path === '/preview/a')
+      .resolve({ok, headers:{get: key => headers[key]}, blob: async () => ({})});
     await settle();
   };
+  const retry = async () => {  // fire the retry the page scheduled itself
+    const {callback, args} = timers.at(-1);
+    callback(...args);
+    await settle();
+  };
+  const delays = () => timers.map(timer => timer.delay);
   await settle();  // /status stays unanswered throughout
   assert.deepEqual(requests.map(request => request.path), ['/preview/a', '/preview/b', '/status']);
-  await poll('working', '0.25');
+  await answer('working', '0.25');
   assert.deepEqual([pointer.transform, name.transform], ['translate(25%,25%)', 'translate(0px,0px)']);
-  await poll('working', '0.875');
+  await retry();
+  await answer('working', '0.875');
   assert.deepEqual([pointer.transform, name.transform],
     ['translate(87.5%,87.5%)', 'translate(calc(-100% - 40px),calc(-100% - 22px))']);
-  assert.deepEqual([decodes.length, swapped.length, timers], [1, 0, [42, 42]]);
+  assert.deepEqual([decodes.length, swapped.length, delays()], [1, 0, [42, 42]]);
   decodes[0].reject(new Error('broken frame'));
   await settle();
-  await poll('working', '0.5');
+  await retry();
+  await answer('working', '0.5');
   decodes[1].resolve();
   await settle();
-  assert.deepEqual([swapped.map(frame => frame.id), revoked.length, timers[2]], [['img-a'], 2, 42]);
-  await poll('done', '0.5');
-  assert.deepEqual([decodes.length, timers[3]], [2, 250]);
-  await poll('working', '0.5', false);
+  assert.deepEqual([swapped.map(frame => frame.id), revoked.length, delays()[2]], [['img-a'], 2, 42]);
+  await retry();
+  await answer('done', '0.5');
+  assert.deepEqual([decodes.length, delays()[3]], [2, 250]);
+  await retry();
+  await answer('working', '0.5', false);
   runtime.document.hidden = true;
-  runtime.preview('a');
-  await settle();
-  assert.deepEqual([requests.length, timers.slice(4)], [8, [500, 500]]);
+  await retry();
+  assert.deepEqual([requests.length, delays().slice(4)], [7, [500, 500]]);
+  runtime.document.hidden = false;
+  await retry();
+  await answer('working', '0.5');
+  assert.deepEqual([requests.length, requests.at(-1).path, delays().slice(6)], [8, '/preview/a', [42]]);
+  assert.ok(timers.every(timer => timer.callback === runtime.preview && timer.args.join() === 'a'));
 });
 
 test('previews leave the stop clock to /status and draw a new run only after it updates', async () => {
@@ -156,25 +170,36 @@ test('previews leave the stop clock to /status and draw a new run only after it 
   };
   const workers = {a: {status: 'working'}, b: {status: 'working'}, c: {status: 'idle', pointer: {x: 0, y: 0}}};
   const restarted = {generation: 6, started: {a: 6, b: 5}};
-  await settle();  // the polled /status stays pending until it times out
+  await settle();
+  const first = {generation: 1, started: {a: 1, b: 1}}, firstHeaders = {'X-Clock': JSON.stringify(first), ETag: 'early'};
+  requests[0].resolve({ok: true, headers: {get: key => firstHeaders[key]}, blob: async () => 'early'});
+  await settle();  // the first frame waits for the delayed initial /status
+  assert.deepEqual([requests.length, decodes.length], [3, 0]);
+  requests[2].resolve({json: async () => ({...first, decision_id: null, events: [],
+    workers: {...workers, a: {status: 'idle'}, b: {status: 'idle'}}})});
+  await settle();
+  decodes.shift()();
+  await settle();
   await respond('old', '0.25', {generation: 5, started: {a: 1, b: 5}});  // B restarted, unseen by the page
-  assert.deepEqual([observed, runtime.clock.generation, requests.length, decodes.length], [[], 1, 4, 1]);
-  await respond('lost', '0.5', restarted);  // waits on the polled /status instead of sending another
+  assert.deepEqual([observed, runtime.clock.generation, requests.length, decodes.length, swapped], [[1], 1, 4, 1, ['early']]);
+  runtime.clock = restarted;  // a voice reply advances the clock before /status shows the new labels
+  await respond('lost', '0.5', restarted);  // fetches /status for the new run's labels
   decodes.shift()();  // the earlier run's frame finishes decoding before /status answers
   await settle();
-  requests[2].reject(new Error('status timed out'));
+  assert.equal(requests.at(-1).path, '/status');
+  requests.at(-1).reject(new Error('status timed out'));
   await settle();
-  assert.deepEqual([requests.length, swapped, runtime.clock.generation, decodes.length], [5, [], 1, 0]);
+  assert.deepEqual([requests.length, swapped, runtime.clock.generation, decodes.length], [6, ['early'], 6, 0]);
   await respond('new', '0.75', restarted);
-  assert.deepEqual([requests.length, requests.at(-1).path, elements['st-b'], elements['ptr-a'].style.transform],
-    [7, '/status', undefined, 'translate(25%,25%)']);
+  assert.deepEqual([requests.length, requests.at(-1).path, elements['st-b'].textContent, elements['ptr-a'].style.transform],
+    [8, '/status', 'idle', 'translate(25%,25%)']);
   requests.at(-1).resolve({json: async () => ({...restarted, decision_id: 'd1', events: [], workers})});
   await settle();
   assert.deepEqual([observed, decision.hidden, elements['st-b'].textContent, elements['ptr-a'].style.transform],
-    [[6], false, 'Working', 'translate(75%,75%)']);
+    [[1, 6], false, 'Working', 'translate(75%,75%)']);
   decodes.shift()();
   await settle();
-  assert.deepEqual(swapped, ['new']);
+  assert.deepEqual(swapped, ['early', 'new']);
   await respond('stale', '0.1', {generation: 6, started: {a: 1, b: 5}});
   assert.deepEqual([elements['ptr-a'].style.transform, decodes.length], ['translate(75%,75%)', 0]);
 });
