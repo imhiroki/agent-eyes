@@ -1,6 +1,6 @@
 # agent-eyes
 
-[英語原文（401d8ef）](https://github.com/imhiroki/agent-eyes/blob/401d8ef/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
+[英語原文（6be1ffe）](https://github.com/imhiroki/agent-eyes/blob/6be1ffe/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
 
 AとBの画面はサーバー内で描画し、アプリは起動しません。Cには専用のChromiumを使います。
 
