@@ -64,6 +64,7 @@ class Wall:
         self.session = self.generation = self.barrier = time.time_ns() // 1000
         self.stop_origin = None
         self.stop_watermark = {}
+        self.event_floor = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -99,6 +100,8 @@ class Wall:
         self.generation += 1
         self.started_by.pop(slot, None)
         self.started_at[slot] = self.generation
+        with EVENTS_LOCK:
+            self.event_floor[slot] = sequence
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
@@ -313,7 +316,7 @@ function movePointer(slot, x, y) {
   pointer.lastElementChild.style.transform =
     `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
 }
-let refreshing = null;
+let refreshing = null, labelStarted = {};
 function refresh(){return refreshing ??= readStatus().finally(()=>{refreshing=null;});}
 async function readStatus(){
   const s = await (await fetch('/status', {signal: AbortSignal.timeout(5000)})).json();
@@ -325,6 +328,7 @@ async function readStatus(){
   for (const [slot,w] of Object.entries(s.workers)){
     document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
   }
+  labelStarted = s.started;
   document.getElementById('img-c').src = '/shot/c.png?'+Date.now();
   movePointer('c', s.workers.c.pointer.x, s.workers.c.pointer.y);
   showEvents(s.events);
@@ -340,9 +344,9 @@ async function preview(slot) {
     interval = response.headers.get('X-Preview-State') === 'working' ? 1000/24 : 250;
     const start = frameClock.started[slot];
     frames[slot].latestStart = Math.max(frames[slot].latestStart ?? 0, start);
-    // A newer run reaches the stop clock and every status label through /status before its frame shows.
-    if (start > clock.generation) await refresh();
-    if (outdated(slot, start) || start > clock.generation) return;
+    // A frame shows only for the run the status labels describe; /voice can advance the clock before them.
+    if (labelStarted[slot] === undefined || start > labelStarted[slot]) await refresh();
+    if (outdated(slot, start)) return;
     movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
     showFrame(slot, response.headers.get('ETag'), await response.blob(), start);
   } catch {  // The last good frame stays up; poll() reports a lost connection.
@@ -351,7 +355,8 @@ async function preview(slot) {
   }
 }
 const frames = {a: {}, b: {}};
-const outdated = (slot, start) => start < clock.started?.[slot] || start < frames[slot].latestStart;
+const outdated = (slot, start) =>
+  start < clock.started?.[slot] || start < frames[slot].latestStart || start !== labelStarted[slot];
 function showFrame(slot, tag, blob, start) {
   const state = frames[slot];
   state.next = {tag, blob, start};
@@ -537,17 +542,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
         elif self.path == "/status":
             workers = {}
-            with EVENTS_LOCK:
-                evs = list(EVENTS)
-            for slot, w in WALL.workers.items():
-                last = [e["text"] for e in evs if e["slot"] == slot]
-                workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
-                                 "last_view": last[-1] if last else ""}
-            decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
-            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **WALL.clock()})
+            with WALL.lock:  # always before EVENTS_LOCK, so labels, events and clock describe one moment
+                with EVENTS_LOCK:
+                    evs = list(EVENTS)
+                for slot, w in WALL.workers.items():
+                    last = [e["text"] for e in evs if e["slot"] == slot and e["id"] > WALL.event_floor.get(slot, 0)]
+                    workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
+                                     "last_view": last[-1] if last else ""}
+                decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
+                clock = WALL.clock()
+            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **clock})
         elif self.path == "/events":
             with EVENTS_LOCK:
-                self._json({"events": list(EVENTS)})
+                evs = list(EVENTS)
+            self._json({"events": evs})
         else:
             self.send_response(404)
             self.end_headers()

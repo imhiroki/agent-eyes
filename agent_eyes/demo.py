@@ -36,7 +36,7 @@ def _svg(background, parts):
 
 def sheet_svg(fields, active=None):
     parts = []
-    if active:
+    if active is not None:
         y = FIELDS[active][1]
         parts.append(f'<rect x="56" y="{y - 56}" width="848" height="84" rx="16" fill="#1c1f27"/>')
     parts += [f'<path d="M80 {y}H880" stroke="{color}" stroke-width="2"/>'
