@@ -91,11 +91,13 @@ test('previews keep polling through slow or broken frames and rest while hidden'
     URL: {createObjectURL: () => 'blob:1', revokeObjectURL: url => revoked.push(url)},
     fetch: path => new Promise(resolve => requests.push({path, resolve})),
     setTimeout: (callback, delay) => timers.push(Math.round(delay)),
+    clock: {generation: 1, started: {a: 1}}, observeGeneration() {},
   };
   vm.runInNewContext(code, runtime);
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const poll = async (state, x, ok = true) => {
-    const headers = {'X-Preview-State': state, 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: 'same'};
+    const headers = {'X-Preview-State': state, 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: 'same',
+                     'X-Clock': JSON.stringify(runtime.clock)};
     runtime.preview('a');
     await settle();
     requests.at(-1).resolve({ok, headers:{get: key => headers[key]}, blob: async () => ({})});
@@ -122,6 +124,59 @@ test('previews keep polling through slow or broken frames and rest while hidden'
   runtime.preview('a');
   await settle();
   assert.deepEqual([requests.length, timers.slice(4)], [8, [500, 500]]);
+});
+
+test('previews leave the stop clock to /status and draw a new run only after it updates', async () => {
+  const source = readFileSync('agent_eyes/server.py', 'utf8');
+  const code = source.slice(source.indexOf('function movePointer('), source.indexOf('</script>'));
+  const requests = [], decodes = [], swapped = [], observed = [], elements = {}, decision = {hidden: true};
+  const runtime = {
+    AbortSignal, performance: {now: () => 0}, labels: {working: 'Working'}, activeDecision: null, showEvents() {}, reply: {},
+    document: {hidden: false, querySelector: () => decision, getElementById: id => elements[id] ??= (
+      {id, style: {}, lastElementChild: {style: {}}, replaceWith: frame => swapped.push(frame.src)})},
+    Image: class { decode() { return new Promise(resolve => decodes.push(resolve)); } },
+    URL: {createObjectURL: blob => blob, revokeObjectURL() {}},
+    fetch: path => new Promise((resolve, reject) => requests.push({path, resolve, reject})),
+    setTimeout() {},
+    clock: {generation: 1, started: {a: 1, b: 1}},
+    observeGeneration: value => {
+      observed.push(value.generation);
+      if (value.generation > runtime.clock.generation) runtime.clock = value;
+    },
+  };
+  vm.runInNewContext(code, runtime);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const respond = async (tag, x, clock) => {
+    runtime.preview('a');
+    await settle();
+    const headers = {'X-Preview-State': 'working', 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: tag,
+                     'X-Clock': JSON.stringify(clock)};
+    requests.at(-1).resolve({ok: true, headers: {get: key => headers[key]}, blob: async () => tag});
+    await settle();
+  };
+  const workers = {a: {status: 'working'}, b: {status: 'working'}, c: {status: 'idle', pointer: {x: 0, y: 0}}};
+  const restarted = {generation: 6, started: {a: 6, b: 5}};
+  await settle();  // the polled /status stays pending until it times out
+  await respond('old', '0.25', {generation: 5, started: {a: 1, b: 5}});  // B restarted, unseen by the page
+  assert.deepEqual([observed, runtime.clock.generation, requests.length, decodes.length], [[], 1, 4, 1]);
+  await respond('lost', '0.5', restarted);  // waits on the polled /status instead of sending another
+  decodes.shift()();  // the earlier run's frame finishes decoding before /status answers
+  await settle();
+  requests[2].reject(new Error('status timed out'));
+  await settle();
+  assert.deepEqual([requests.length, swapped, runtime.clock.generation, decodes.length], [5, [], 1, 0]);
+  await respond('new', '0.75', restarted);
+  assert.deepEqual([requests.length, requests.at(-1).path, elements['st-b'], elements['ptr-a'].style.transform],
+    [7, '/status', undefined, 'translate(25%,25%)']);
+  requests.at(-1).resolve({json: async () => ({...restarted, decision_id: 'd1', events: [], workers})});
+  await settle();
+  assert.deepEqual([observed, decision.hidden, elements['st-b'].textContent, elements['ptr-a'].style.transform],
+    [[6], false, 'Working', 'translate(75%,75%)']);
+  decodes.shift()();
+  await settle();
+  assert.deepEqual(swapped, ['new']);
+  await respond('stale', '0.1', {generation: 6, started: {a: 1, b: 5}});
+  assert.deepEqual([elements['ptr-a'].style.transform, decodes.length], ['translate(75%,75%)', 0]);
 });
 
 test('a narrower or negated request preserves a pending global stop', async () => {

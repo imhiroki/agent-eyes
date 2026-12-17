@@ -35,6 +35,19 @@ class Demo(unittest.TestCase):
         self.assertTrue(b.lane.busy.acquire(timeout=1))
         self.assertEqual(b.status, "stopped")
 
+    def test_start_resets_stale_preview(self):
+        for slot in "ab":
+            worker = self.wall.workers[slot]
+            idle = worker.svg
+            worker.pointer = pointer = {"x": .2, "y": .7}
+            worker.svg = b"<svg>stale</svg>"
+            seen = []
+            with patch("agent_eyes.server.threading.Thread") as thread:
+                thread.return_value.start.side_effect = lambda: seen.append(worker.svg)
+                self.assertTrue(self.wall.run_task(slot, "report"))
+            self.assertEqual(seen, [idle])
+            self.assertEqual(worker.pointer, pointer)
+
     def test_decision(self):
         c = self.wall.workers["c"]
         c.status = "waiting"

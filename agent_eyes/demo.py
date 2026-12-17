@@ -71,7 +71,11 @@ def calculator_svg(expression, value, pressed=None):
 class DemoWorker(Worker):
     def __init__(self, slot, name, color, emit):
         super().__init__(slot, name, color, emit)
-        self.svg = sheet_svg([""] * len(FIELDS)) if slot == "a" else calculator_svg("", "0")
+        self.idle_svg = sheet_svg([""] * len(FIELDS)) if slot == "a" else calculator_svg("", "0")
+        self.svg = self.idle_svg
+
+    def reset_preview(self):
+        self.svg = self.idle_svg
 
     def run_task(self, kind, payload=None):
         self.status = "working"

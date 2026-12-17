@@ -102,6 +102,8 @@ class Wall:
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
+        if isinstance(worker, DemoWorker):
+            worker.reset_preview()
         try:
             threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
         except RuntimeError:
@@ -311,8 +313,10 @@ function movePointer(slot, x, y) {
   pointer.lastElementChild.style.transform =
     `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
 }
-async function refresh(){
-  const s = await (await fetch('/status')).json();
+let refreshing = null;
+function refresh(){return refreshing ??= readStatus().finally(()=>{refreshing=null;});}
+async function readStatus(){
+  const s = await (await fetch('/status', {signal: AbortSignal.timeout(5000)})).json();
   if (s.generation < clock.generation) return;
   observeGeneration(s);
   if (activeDecision !== s.decision_id) spokenDecision = null;
@@ -332,32 +336,49 @@ async function preview(slot) {
     if (document.hidden) return;
     const response = await fetch('/preview/'+slot, {signal: AbortSignal.timeout(5000)});
     if (!response.ok) return;
-    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
-    showFrame(slot, response.headers.get('ETag'), await response.blob());
+    const frameClock = JSON.parse(response.headers.get('X-Clock'));
     interval = response.headers.get('X-Preview-State') === 'working' ? 1000/24 : 250;
+    const start = frameClock.started[slot];
+    frames[slot].latestStart = Math.max(frames[slot].latestStart ?? 0, start);
+    // A newer run reaches the stop clock and every status label through /status before its frame shows.
+    if (start > clock.generation) await refresh();
+    if (outdated(slot, start) || start > clock.generation) return;
+    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
+    showFrame(slot, response.headers.get('ETag'), await response.blob(), start);
   } catch {  // The last good frame stays up; poll() reports a lost connection.
   } finally {
     setTimeout(preview, Math.max(0, interval - (performance.now() - started)), slot);
   }
 }
-const decoding = {}, drawn = {};
-async function showFrame(slot, tag, blob) {
-  if (decoding[slot] || drawn[slot] === tag) return;
-  decoding[slot] = true;
-  const url = URL.createObjectURL(blob);
-  try {
-    const frame = new Image();
-    frame.src = url;
-    await frame.decode();
-    const shown = document.getElementById('img-'+slot);
-    frame.id = shown.id;
-    shown.replaceWith(frame);
-    drawn[slot] = tag;
-  } catch {  // Keep the last good frame; the next poll retries.
-  } finally {
-    URL.revokeObjectURL(url);
-    decoding[slot] = false;
+const frames = {a: {}, b: {}};
+const outdated = (slot, start) => start < clock.started?.[slot] || start < frames[slot].latestStart;
+function showFrame(slot, tag, blob, start) {
+  const state = frames[slot];
+  state.next = {tag, blob, start};
+  if (!state.decoding) drawFrames(slot, state);
+}
+async function drawFrames(slot, state) {
+  state.decoding = true;
+  for (let next; (next = state.next);) {
+    state.next = null;
+    if (next.tag === state.drawn || outdated(slot, next.start)) continue;
+    const url = URL.createObjectURL(next.blob);
+    try {
+      const frame = new Image();
+      frame.src = url;
+      await frame.decode();
+      // A newer frame of the same run may be queued; drawing this one anyway keeps slow decodes from starving the tile.
+      if (outdated(slot, next.start)) continue;
+      const shown = document.getElementById('img-'+slot);
+      frame.id = shown.id;
+      shown.replaceWith(frame);
+      state.drawn = next.tag;
+    } catch {  // Keep the last good frame; the queued or next frame retries.
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
+  state.decoding = false;
 }
 preview('a');
 preview('b');
@@ -471,12 +492,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif re.fullmatch(r"/preview/[ab]|/shot/[ab](?:\..*)?", self.path):
             w = WALL.workers[self.path.split("/")[2][0]]
-            image, pointer = w.svg, w.pointer
+            with WALL.lock:
+                image, pointer = w.svg, w.pointer
+                clock = json.dumps(WALL.clock())  # ASCII-only, so stop_origin is safe in a header
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml")
             self.send_header("Content-Length", str(len(image)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("ETag", f'"{hashlib.sha256(image).hexdigest()}"')
+            self.send_header("X-Clock", clock)
             self.send_header("X-Preview-State", w.status)
             self.send_header("X-Pointer-X", f"{pointer['x']:.5f}")
             self.send_header("X-Pointer-Y", f"{pointer['y']:.5f}")
