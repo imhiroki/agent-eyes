@@ -489,3 +489,23 @@ test('a stop observed while recording is spoken after capture', async () => {
   for (let i=0; i<11; i++) await sample(0);
   assert.deepEqual(spoken, ['Stopped']);
 });
+
+test('a /voice start from the real call hides the old preview before /status', async () => {
+  const {runtime} = await utterances(0);
+  const source = readFileSync('agent_eyes/server.py', 'utf8'), paths = [];
+  const elements = {'img-a': {style: {}}, 'img-b': {style: {}}};
+  const [oldA, oldB] = [elements['img-a'], elements['img-b']];
+  runtime.document.getElementById = id => elements[id];
+  vm.runInNewContext(source.slice(source.indexOf('function movePointer('), source.indexOf("preview('a');")), runtime);
+  vm.runInNewContext('clock.started = {a: 1, b: 1}; clock.generation = 1', runtime);
+  runtime.fetch = async path => {
+    paths.push(path);
+    return {ok: true, json: async () => ({ok: true, reply: 'Started', session: 0, generation: 2, barrier: 0, started: {a: 2, b: 1}})};
+  };
+  runtime.say = () => {};
+  await runtime.command('report');
+  assert.deepEqual(paths, ['/voice']);
+  assert.deepEqual([elements['img-a'], oldA.style.visibility], [oldA, 'hidden']);
+  assert.deepEqual([elements['img-b'], oldB.style], [oldB, {}]);
+  assert.deepEqual(vm.runInNewContext('clock.started', runtime), {a: 2, b: 1});
+});
