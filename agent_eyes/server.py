@@ -62,10 +62,12 @@ class Wall:
         self.decision = threading.Event()
         self.lock = threading.RLock()
         self.session = self.generation = self.barrier = time.time_ns() // 1000
-        self.stop_origin = None
+        self.stop_origin = self.stop_reply = self.manual_stop = None
         self.stop_watermark = {}
+        self.start_watermark = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
+        self.started_ns = dict.fromkeys(self.workers, 0)
         self.paused_at = dict.fromkeys(self.workers, self.session)
         self.stopped_at = dict.fromkeys(self.workers, self.session)
         self.decision_id = None
@@ -74,7 +76,15 @@ class Wall:
     def clock(self):
         with self.lock:
             return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
-                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
+                    "stop_origin": self.stop_origin, "stop_reply": self.stop_reply, "manual_stop": self.manual_stop,
+                    "started": self.started_at.copy()}
+
+    def active_at(self, captured, onset_ms=None):
+        # The caller's generation can lag a poll behind, so a valid onset time also covers unseen starts.
+        valid = type(onset_ms) in (int, float) and 0 <= onset_ms <= time.time_ns() / 1e6
+        onset_ns = onset_ms * 1e6 if valid else -1
+        return [slot for slot, worker in self.workers.items() if worker.lane.busy.locked()
+                and (self.started_at[slot] <= captured or self.started_ns[slot] <= onset_ns)]
 
     def confirm(self):
         worker = self.workers["c"]
@@ -99,6 +109,7 @@ class Wall:
         self.generation += 1
         self.started_by.pop(slot, None)
         self.started_at[slot] = self.generation
+        self.started_ns[slot] = time.time_ns()
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
@@ -132,7 +143,7 @@ class Wall:
         with self.lock:
             return self._route(text, decision_id)
 
-    def _route(self, text, decision_id, captured=None, acknowledged=None, turn=None):
+    def _route(self, text, decision_id, captured=None, acknowledged=None, turn=None, covered=None):
         if len(text) > 512:
             return t("clarify")
         seen = acknowledged if isinstance(acknowledged, dict) else {}
@@ -180,9 +191,13 @@ class Wall:
                 self.generation += 1
                 if len(slots) == 3:
                     self.barrier = self.generation
-                    self.stop_origin = turn
+                    self.stop_origin, self.stop_reply = turn, None
                     if turn:
                         self.stop_watermark[turn[0]] = max(turn[1], self.stop_watermark.get(turn[0], -1))
+                    if covered is not None:
+                        slots = covered
+                    else:  # epoch milliseconds, compared with the onset of speech on the same host
+                        self.manual_stop = time.time_ns() / 1e6
                 elif stale(slots[0]):
                     start = self.started_by.get(slots[0])
                     if not (turn and start and start[0] == turn[0] and start[1] < turn[1]
@@ -193,7 +208,12 @@ class Wall:
                     self.workers[slot].lane.cancel.set()
                 if "c" in slots:
                     self.decision_id = None
-                return " ".join(slots).upper() + " " + t("stopped")
+                stopped = " ".join(slots).upper() + " " + t("stopped") if slots else t("nothing_to_stop")
+                if covered is not None:
+                    stopped = self.stop_reply = ". ".join([stopped] + [
+                        slot.upper() + " " + t(worker.status) for slot, worker in self.workers.items()
+                        if worker.lane.busy.locked() and not worker.lane.cancel.is_set()])
+                return stopped
         for verb, key in (("pause", "paused"), ("一時停止", "paused"),
                           ("resume", "working"), ("再開", "working")):
             if verb in low:
@@ -575,20 +595,30 @@ class Handler(BaseHTTPRequestHandler):
                 turn = (client, sequence_id) if isinstance(client, str) and client and type(sequence_id) is int else None
                 if type(captured) is not int or not WALL.session <= captured <= WALL.generation:
                     return self._json({"ok": False, **WALL.clock()})
-                if turn and stop_target(data["text"]) == "all":
-                    if sequence_id <= WALL.stop_watermark.get(client, -1):
+                scope, spoken = stop_target(data["text"]), data.get("manual") is not True
+                covered = WALL.active_at(captured, data.get("onset")) if spoken and scope == "all" else None
+                live = [slot for slot in covered or () if not WALL.workers[slot].lane.cancel.is_set()]
+                if turn and scope == "all":
+                    superseded = sequence_id <= WALL.start_watermark.get(client, -1)
+                    if sequence_id <= WALL.stop_watermark.get(client, -1) or (
+                            superseded and not live):
                         return self._json({"ok": False, "reply": t("stale_stop"), **WALL.clock()})
-                    if data.get("manual") is True:
+                    if not spoken:
                         captured = WALL.generation
-                if captured < WALL.barrier:
+                # A spoken stop can leave newer work running, so its barrier must not swallow a later stop.
+                still_applies = (turn and live if scope == "all" else
+                                 scope in WALL.active_at(captured) and WALL.stopped_at[scope] <= captured)
+                if captured < WALL.barrier and not still_applies:
+                    if turn and covered is not None:
+                        return self._json({"ok": False, "reply": t("nothing_to_stop"), **WALL.clock()})
                     return self._json({"ok": False, **WALL.clock()})
                 before = WALL.generation
-                reply = WALL._route(data["text"], data.get("decision_id"), captured, data.get("acknowledged"), turn)
+                reply = WALL._route(data["text"], data.get("decision_id"), captured, data.get("acknowledged"), turn, covered)
                 if turn:
                     for slot, start in WALL.started_at.items():
                         if start > before:
                             WALL.started_by[slot] = turn
-                            WALL.stop_watermark[client] = max(sequence_id, WALL.stop_watermark.get(client, -1))
+                            WALL.start_watermark[client] = max(sequence_id, WALL.start_watermark.get(client, -1))
                 clock = WALL.clock()
                 clock["stopped_slot"] = next((s for s, v in WALL.stopped_at.items() if v > before), None)
                 clock["stopped_all"] = WALL.barrier > before

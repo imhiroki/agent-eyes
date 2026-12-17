@@ -6,6 +6,17 @@ from agent_eyes.server import Wall
 from agent_eyes.worker import McpError
 
 
+def post_voice(text, client, sequence, generation, **extra):
+    import io
+    import json
+    from agent_eyes.server import Handler
+    data = json.dumps(dict(text=text, defer=True, client=client, sequence=sequence,
+                           generation=generation, **extra)).encode()
+    request = Mock(path="/voice", headers={"Content-Length":str(len(data))}, rfile=io.BytesIO(data))
+    Handler.do_POST(request)
+    return request._json.call_args.args[0]
+
+
 class GuardTests(unittest.TestCase):
     def test_recheck_after_pause_and_resume_during_validation(self):
         wall = Wall()
@@ -336,6 +347,104 @@ class GuardTests(unittest.TestCase):
             wall.workers["a"].lane.busy.release()
             wall.run_task("a", "report")
             self.assertFalse(post("stop all", 8, initial)["ok"])
+
+    def test_spoken_stop_all_covers_only_work_active_at_onset(self):
+        from agent_eyes.strings import t
+        wall = Wall()
+        post = post_voice
+
+        def cancelled():
+            return [key for key, w in wall.workers.items() if w.lane.cancel.is_set()]
+
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            wall.run_task("a", "report")
+            wall.run_task("c", "browse")
+            onset = wall.generation
+            wall.workers["c"].lane.busy.release()
+            wall.run_task("c", "browse")  # same-lane replacement, now asking for approval
+            wall.workers["c"].status, wall.decision_id = "waiting", "newer"
+            post("calc", "caller", 2, onset, manual=True)  # clicked during recognition
+            later = wall.generation
+            result = post("stop all", "caller", 1, onset)
+            self.assertEqual(cancelled(), ["a"])
+            self.assertEqual(wall.decision_id, "newer")
+            self.assertTrue(result["stopped_all"])
+            self.assertEqual(result["reply"], f"A {t('stopped')}. B {t('working')}. C {t('waiting')}")
+            self.assertEqual((wall.clock()["stop_reply"], wall.manual_stop), (result["reply"], None))
+            self.assertFalse(post("stop all", "caller", 1, onset)["ok"])
+            self.assertFalse(post("report", "other", 1, later)["ok"])
+
+            # Stops spoken after the newer work began survive the earlier stop's barrier.
+            self.assertEqual(post("stop B", "other", 2, later)["reply"], f"B {t('stopped')}")
+            self.assertEqual(cancelled(), ["a", "b"])
+            self.assertEqual(post("stop all", "other", 3, later)["reply"], f"A B C {t('stopped')}")
+            self.assertIsNone(wall.decision_id)
+
+            for worker in wall.workers.values():
+                worker.lane.busy.release()
+            onset = wall.generation
+            wall.run_task("b", "calc")
+            self.assertEqual(post("stop all", "other", 4, onset)["reply"],
+                             f"{t('nothing_to_stop')}. B {t('working')}")
+            self.assertFalse(wall.workers["b"].lane.cancel.is_set())
+            with patch("agent_eyes.server.time.time_ns", return_value=7 * 10 ** 6):
+                manual = post("stop all", "other", 5, onset, manual=True)
+            self.assertEqual((manual["stop_reply"], manual["manual_stop"]), (None, 7))
+            self.assertEqual(cancelled(), ["a", "b", "c"])
+
+        wall = Wall()
+        with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+            wall.run_task("b", "calc")
+            onset = wall.generation
+            self.assertTrue(post("stop all", "panel", 1, onset, manual=True)["ok"])
+            later = wall.generation
+            result = post("stop all", "caller", 1, onset)  # spoken before the manual stop
+            self.assertEqual((result["ok"], result["reply"]), (False, t("nothing_to_stop")))
+            self.assertEqual(wall.barrier, later)
+            self.assertTrue(post("report", "other", 1, later)["ok"])
+            self.assertTrue(wall.workers["a"].lane.busy.locked())
+            self.assertFalse(wall.workers["a"].lane.cancel.is_set())
+
+        for starter in ("caller", "other"):
+            with self.subTest(starter=starter):
+                wall = Wall()
+                with patch("agent_eyes.server.WALL", wall), patch("threading.Thread.start"):
+                    wall.run_task("b", "calc")
+                    onset = wall.generation
+                    self.assertTrue(post("report", starter, 2, onset, manual=True)["ok"])
+                    self.assertTrue(wall.workers["a"].lane.busy.locked())
+                    result = post("全停止", "caller", 1, onset)
+                    self.assertTrue(result["ok"])
+                    self.assertEqual(cancelled(), ["b"])
+                    self.assertEqual(result["reply"], f"B {t('stopped')}. A {t('working')}")
+
+    def test_spoken_stop_all_uses_onset_time_when_the_poll_is_stale(self):
+        from agent_eyes.strings import t
+        base = 1_800_000_000_000  # epoch milliseconds
+        # B starts at +100, speech at +200, A at +300, and the stop arrives at +400.
+        for starter in ("caller", "other"):
+            for onset, manual, expected in (
+                    (base + 200.5, False, ["b"]), (base + 50, False, []), (base + 401, False, []),
+                    (None, False, []), ("bad", False, []), (True, False, []), (-1, False, []),
+                    (float("nan"), False, []), (float("inf"), False, []), (10 ** 400, False, []),
+                    (base + 50, True, ["a", "b", "c"])):
+                with self.subTest(starter=starter, onset=onset, manual=manual), \
+                        patch("agent_eyes.server.time.time_ns", return_value=base * 10 ** 6) as now, \
+                        patch("threading.Thread.start"):
+                    wall = Wall()
+                    stale = wall.generation
+                    with patch("agent_eyes.server.WALL", wall):
+                        now.return_value = (base + 100) * 10 ** 6
+                        wall.run_task("b", "calc")
+                        now.return_value = (base + 300) * 10 ** 6
+                        # A manual stop must be newer than the same client's start.
+                        self.assertTrue(post_voice("report", starter, 1 if manual else 3, stale, manual=True)["ok"])
+                        now.return_value = (base + 400) * 10 ** 6
+                        result = post_voice("stop all", "caller", 2, stale, onset=onset, manual=manual)
+                        self.assertEqual([k for k, w in wall.workers.items() if w.lane.cancel.is_set()], expected)
+                        if expected == ["b"]:
+                            self.assertEqual(result["reply"], f"B {t('stopped')}. A {t('working')}")
+                            self.assertFalse(post_voice("stop all", "caller", 2, stale, onset=onset)["ok"])
 
     def test_initial_html_omits_stop_source(self):
         import io
