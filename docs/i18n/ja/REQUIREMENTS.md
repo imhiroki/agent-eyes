@@ -1,6 +1,6 @@
 # agent-eyes デモ要件の抜粋
 
-[英語原文（0fc79f2）](https://github.com/imhiroki/agent-eyes/blob/0fc79f2/docs/REQUIREMENTS.md) の音声・操作・構成に関する抜粋訳です。
+[英語原文（835d465）](https://github.com/imhiroki/agent-eyes/blob/835d465/docs/REQUIREMENTS.md) の音声・操作・構成に関する抜粋訳です。
 
 以下は目標仕様です。現行デモは固定の作業を実行し、オフライン画面で承認を確認します。外部送信を保留する試験は未実装です。
 

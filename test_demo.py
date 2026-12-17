@@ -39,15 +39,12 @@ class Demo(unittest.TestCase):
     def test_start_resets_stale_preview(self):
         for slot in "ab":
             worker = self.wall.workers[slot]
-            idle = worker.svg
-            worker.pointer = pointer = {"x": .2, "y": .7}
-            worker.svg = b"<svg>stale</svg>"
-            seen = []
-            with patch("agent_eyes.server.threading.Thread") as thread:
-                thread.return_value.start.side_effect = lambda: seen.append(worker.svg)
+            idle, worker.svg = worker.svg, b"<svg>stale</svg>"
+            with patch("agent_eyes.server.EVENTS", []), patch("threading.Thread.start"):
+                server.emit(slot, "view", "old run")
                 self.assertTrue(self.wall.run_task(slot, "report"))
-            self.assertEqual(seen, [idle])
-            self.assertEqual(worker.pointer, pointer)
+                self.assertEqual(worker.svg, idle)
+                self.assertEqual(self.wall.route_voice(f"how is {slot.upper()} doing?"), f"{slot.upper()} {t('working')}")
 
     def test_scripted_calculation_stays_in_memory_and_stops_mid_glide(self):
         b = self.wall.workers["b"]

@@ -226,7 +226,7 @@ class Wall:
                 return ". ".join(slot.upper() + " " + t("paused" if self.workers[slot].lane.paused.is_set() else self.workers[slot].status) for slot in slots)
         if any(word in low for word in ("status", "progress", "whereareyou", "howis", "進捗", "どこまで", "状況")):
             with EVENTS_LOCK:
-                latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view"}
+                latest = {e["slot"]: e["text"] for e in EVENTS if e["kind"] == "view" and e["id"] > self.event_floor.get(e["slot"], 0)}
             return ". ".join(slot.upper() + " " + (latest.get(slot, t("working"))
                              if self.workers[slot].status == "working"
                              else t(self.workers[slot].status)) for slot in slots)
@@ -313,7 +313,6 @@ for (const [slot, info] of Object.entries(SLOTS)) {
 function movePointer(slot, x, y) {
   const pointer = document.getElementById('ptr-'+slot);
   pointer.style.transform = `translate(${x*100}%,${y*100}%)`;
-  // Near the right or bottom edge the name moves to the other side of the tip.
   pointer.lastElementChild.style.transform =
     `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
 }
@@ -379,7 +378,6 @@ async function drawFrames(slot, state) {
       const frame = new Image();
       frame.src = url;
       await frame.decode();
-      // A newer frame of the same run may be queued; drawing this one anyway keeps slow decodes from starving the tile.
       if (outdated(slot, next.start)) continue;
       const shown = document.getElementById('img-'+slot);
       frame.id = shown.id;

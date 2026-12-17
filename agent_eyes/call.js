@@ -120,7 +120,7 @@ function observeGeneration(value) {
     stopGeneration++;
     interrupt();
     stopNotices.length = 0;
-    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped, value.stop_origin[1]);
+    if (value.stop_origin?.[0] === client && value.stop_origin[1] <= sequence) announceStop(labels.stopped_all || labels.stopped, value.stop_origin[1]);
   }
   if (typeof onTaskClock === 'function' && value.started) onTaskClock(value.started);
   clock = value;

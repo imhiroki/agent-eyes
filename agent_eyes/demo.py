@@ -1,8 +1,6 @@
-"""Virtual A and B tiles: scripted work drawn as in-memory SVG.
+"""Virtual A and B tiles drawn as in-memory SVG; nothing here starts an app, a process or a connection.
 
-Nothing here starts an app, a process or a connection. The wall draws the
-dedicated pointer over the tile, so the SVG itself contains none.
-"""
+The wall draws the dedicated pointer over the tile, so the SVG itself contains none."""
 from html import escape
 from time import monotonic
 
@@ -12,7 +10,6 @@ from .worker import Worker
 WIDTH, HEIGHT = 960, 600
 GLIDE_STEPS = 22  # about 60 Hz over 0.36 s
 AMOUNTS = (128, 256)
-# Text origins: the title, then a label and an amount for each row.
 FIELDS = ((80, 138),) + tuple((x, y) for y in (268, 364, 484) for x in (152, 752))
 KEYS = {key: (464 + column * 116, 48 + row * 130)
         for row, keys in enumerate(("789÷", "456×", "123−", "0.=+"))
