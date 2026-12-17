@@ -36,7 +36,7 @@ def _svg(background, parts):
 
 def sheet_svg(fields, active=None):
     parts = []
-    if active:
+    if active is not None:
         y = FIELDS[active][1]
         parts.append(f'<rect x="56" y="{y - 56}" width="848" height="84" rx="16" fill="#1c1f27"/>')
     parts += [f'<path d="M80 {y}H880" stroke="{color}" stroke-width="2"/>'
@@ -71,7 +71,11 @@ def calculator_svg(expression, value, pressed=None):
 class DemoWorker(Worker):
     def __init__(self, slot, name, color, emit):
         super().__init__(slot, name, color, emit)
-        self.svg = sheet_svg([""] * len(FIELDS)) if slot == "a" else calculator_svg("", "0")
+        self.idle_svg = sheet_svg([""] * len(FIELDS)) if slot == "a" else calculator_svg("", "0")
+        self.svg = self.idle_svg
+
+    def reset_preview(self):
+        self.svg = self.idle_svg
 
     def run_task(self, kind, payload=None):
         self.status = "working"

@@ -64,6 +64,7 @@ class Wall:
         self.session = self.generation = self.barrier = time.time_ns() // 1000
         self.stop_origin = None
         self.stop_watermark = {}
+        self.event_floor = {}
         self.started_by = {}
         self.started_at = dict.fromkeys(self.workers, self.session)
         self.paused_at = dict.fromkeys(self.workers, self.session)
@@ -74,7 +75,8 @@ class Wall:
     def clock(self):
         with self.lock:
             return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
-                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
+                    "stop_origin": self.stop_origin, "started": self.started_at.copy(),
+                    "event_floor": self.event_floor.copy()}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -99,9 +101,13 @@ class Wall:
         self.generation += 1
         self.started_by.pop(slot, None)
         self.started_at[slot] = self.generation
+        with EVENTS_LOCK:
+            self.event_floor[slot] = sequence
         worker.lane.paused.clear()
         worker.lane.cancel.clear()
         worker.status = "working"
+        if isinstance(worker, DemoWorker):
+            worker.reset_preview()
         try:
             threading.Thread(target=self._run, args=(worker, kind, payload), daemon=True).start()
         except RuntimeError:
@@ -311,8 +317,10 @@ function movePointer(slot, x, y) {
   pointer.lastElementChild.style.transform =
     `translate(${x > .72 ? 'calc(-100% - 40px)' : '0px'},${y > .8 ? 'calc(-100% - 22px)' : '0px'})`;
 }
-async function refresh(){
-  const s = await (await fetch('/status')).json();
+let refreshing = null, labelStarted = {};
+function refresh(){return refreshing ??= readStatus().finally(()=>{refreshing=null;});}
+async function readStatus(){
+  const s = await (await fetch('/status', {signal: AbortSignal.timeout(5000)})).json();
   if (s.generation < clock.generation) return;
   observeGeneration(s);
   if (activeDecision !== s.decision_id) spokenDecision = null;
@@ -321,9 +329,16 @@ async function refresh(){
   for (const [slot,w] of Object.entries(s.workers)){
     document.getElementById('st-'+slot).textContent = (labels[w.status] || w.status) + (w.last_view ? ' — '+w.last_view : '');
   }
+  labelStarted = s.started;
   document.getElementById('img-c').src = '/shot/c.png?'+Date.now();
   movePointer('c', s.workers.c.pointer.x, s.workers.c.pointer.y);
   showEvents(s.events);
+}
+function onTaskClock(started) {  // called before clock advances, so a /voice start hides the old run at once
+  for (const slot of ['a', 'b']) if (started[slot] !== clock.started?.[slot]) {
+    document.getElementById('img-'+slot).style.visibility = 'hidden';  // until the new run's first frame decodes
+    frames[slot].drawn = null;
+  }
 }
 async function preview(slot) {
   const started = performance.now();
@@ -332,32 +347,50 @@ async function preview(slot) {
     if (document.hidden) return;
     const response = await fetch('/preview/'+slot, {signal: AbortSignal.timeout(5000)});
     if (!response.ok) return;
-    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
-    showFrame(slot, response.headers.get('ETag'), await response.blob());
+    const frameClock = JSON.parse(response.headers.get('X-Clock'));
     interval = response.headers.get('X-Preview-State') === 'working' ? 1000/24 : 250;
+    const start = frameClock.started[slot];
+    frames[slot].latestStart = Math.max(frames[slot].latestStart ?? 0, start);
+    // A frame shows only for the run the status labels describe; /voice can advance the clock before them.
+    if (labelStarted[slot] === undefined || start > labelStarted[slot]) await refresh();
+    if (outdated(slot, start)) return;
+    movePointer(slot, response.headers.get('X-Pointer-X'), response.headers.get('X-Pointer-Y'));
+    showFrame(slot, response.headers.get('ETag'), await response.blob(), start);
   } catch {  // The last good frame stays up; poll() reports a lost connection.
   } finally {
     setTimeout(preview, Math.max(0, interval - (performance.now() - started)), slot);
   }
 }
-const decoding = {}, drawn = {};
-async function showFrame(slot, tag, blob) {
-  if (decoding[slot] || drawn[slot] === tag) return;
-  decoding[slot] = true;
-  const url = URL.createObjectURL(blob);
-  try {
-    const frame = new Image();
-    frame.src = url;
-    await frame.decode();
-    const shown = document.getElementById('img-'+slot);
-    frame.id = shown.id;
-    shown.replaceWith(frame);
-    drawn[slot] = tag;
-  } catch {  // Keep the last good frame; the next poll retries.
-  } finally {
-    URL.revokeObjectURL(url);
-    decoding[slot] = false;
+const frames = {a: {}, b: {}};
+const outdated = (slot, start) =>
+  start < clock.started?.[slot] || start < frames[slot].latestStart || start !== labelStarted[slot];
+function showFrame(slot, tag, blob, start) {
+  const state = frames[slot];
+  state.next = {tag, blob, start};
+  if (!state.decoding) drawFrames(slot, state);
+}
+async function drawFrames(slot, state) {
+  state.decoding = true;
+  for (let next; (next = state.next);) {
+    state.next = null;
+    if (next.tag === state.drawn || outdated(slot, next.start)) continue;
+    const url = URL.createObjectURL(next.blob);
+    try {
+      const frame = new Image();
+      frame.src = url;
+      await frame.decode();
+      // A newer frame of the same run may be queued; drawing this one anyway keeps slow decodes from starving the tile.
+      if (outdated(slot, next.start)) continue;
+      const shown = document.getElementById('img-'+slot);
+      frame.id = shown.id;
+      shown.replaceWith(frame);
+      state.drawn = next.tag;
+    } catch {  // Keep the last good frame; the queued or next frame retries.
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
+  state.decoding = false;
 }
 preview('a');
 preview('b');
@@ -471,12 +504,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif re.fullmatch(r"/preview/[ab]|/shot/[ab](?:\..*)?", self.path):
             w = WALL.workers[self.path.split("/")[2][0]]
-            image, pointer = w.svg, w.pointer
+            with WALL.lock:
+                image, pointer = w.svg, w.pointer
+                clock = json.dumps(WALL.clock())  # ASCII-only, so stop_origin is safe in a header
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml")
             self.send_header("Content-Length", str(len(image)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("ETag", f'"{hashlib.sha256(image).hexdigest()}"')
+            self.send_header("X-Clock", clock)
             self.send_header("X-Preview-State", w.status)
             self.send_header("X-Pointer-X", f"{pointer['x']:.5f}")
             self.send_header("X-Pointer-Y", f"{pointer['y']:.5f}")
@@ -513,17 +549,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
         elif self.path == "/status":
             workers = {}
-            with EVENTS_LOCK:
-                evs = list(EVENTS)
-            for slot, w in WALL.workers.items():
-                last = [e["text"] for e in evs if e["slot"] == slot]
-                workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
-                                 "last_view": last[-1] if last else ""}
-            decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
-            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **WALL.clock()})
+            with WALL.lock:  # always before EVENTS_LOCK, so labels, events and clock describe one moment
+                with EVENTS_LOCK:
+                    evs = list(EVENTS)
+                for slot, w in WALL.workers.items():
+                    last = [e["text"] for e in evs if e["slot"] == slot and e["id"] > WALL.event_floor.get(slot, 0)]
+                    workers[slot] = {"status": "paused" if w.lane.paused.is_set() and w.lane.busy.locked() else w.status, "pointer": w.pointer,
+                                     "last_view": last[-1] if last else ""}
+                decision_id = WALL.decision_id if WALL.workers["c"].status == "waiting" else None
+                clock = WALL.clock()
+            self._json({"workers": workers, "events": evs, "decision_id": decision_id, **clock})
         elif self.path == "/events":
             with EVENTS_LOCK:
-                self._json({"events": list(EVENTS)})
+                evs = list(EVENTS)
+            self._json({"events": evs})
         else:
             self.send_response(404)
             self.end_headers()

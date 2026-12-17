@@ -2,7 +2,7 @@
 
 [2画面デモを見る](../../demo-60fps.mp4)（11.85秒、音声なし）。内蔵デモの画面を記録し、ポインターの動きを補間して60fpsの動画にしました。
 
-[英語原文（401d8ef）](https://github.com/imhiroki/agent-eyes/blob/401d8ef/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
+[英語原文（6be1ffe）](https://github.com/imhiroki/agent-eyes/blob/6be1ffe/README.md) の抜粋訳です。制約は[最新の英語版](../../../README.md)をご確認ください。
 
 AとBの画面はサーバー内で描画し、アプリは起動しません。Cには専用のChromiumを使います。
 
