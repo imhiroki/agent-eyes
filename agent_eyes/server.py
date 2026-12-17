@@ -75,7 +75,8 @@ class Wall:
     def clock(self):
         with self.lock:
             return {"session": self.session, "generation": self.generation, "barrier": self.barrier,
-                    "stop_origin": self.stop_origin, "started": self.started_at.copy()}
+                    "stop_origin": self.stop_origin, "started": self.started_at.copy(),
+                    "event_floor": self.event_floor.copy()}
 
     def confirm(self):
         worker = self.workers["c"]
@@ -332,6 +333,12 @@ async function readStatus(){
   document.getElementById('img-c').src = '/shot/c.png?'+Date.now();
   movePointer('c', s.workers.c.pointer.x, s.workers.c.pointer.y);
   showEvents(s.events);
+}
+function onTaskClock(started) {  // called before clock advances, so a /voice start hides the old run at once
+  for (const slot of ['a', 'b']) if (started[slot] !== clock.started?.[slot]) {
+    document.getElementById('img-'+slot).style.visibility = 'hidden';  // until the new run's first frame decodes
+    frames[slot].drawn = null;
+  }
 }
 async function preview(slot) {
   const started = performance.now();

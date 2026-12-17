@@ -79,68 +79,37 @@ test('a slow status request must finish before the next poll', async () => {
   assert.equal(scheduled.length, 1);
 });
 
-test('previews leave the stop clock to /status and draw a new run only after it updates', async () => {
-  const source = readFileSync('agent_eyes/server.py', 'utf8');
-  const code = source.slice(source.indexOf('function movePointer('), source.indexOf('</script>'));
-  const requests = [], decodes = [], swapped = [], observed = [], elements = {}, decision = {hidden: true};
+test('a restart drops queued and unread speech from the previous run but keeps the log', async () => {
+  const {runtime} = await utterances(0);
+  const spoken = [], log = [], result = (id, slot, text) => ({id, slot, kind: 'result', t: '', text});
+  Object.assign(runtime, {SLOTS: {a: {name: 'A'}, b: {name: 'B'}}, say: text => spoken.push(text)});
+  runtime.document.querySelector = () => ({replaceChildren: (...rows) => log.push(rows.length)});
+  runtime.showEvents([result(1, 'a', 'Stopped')]);  // queued, not yet finished
+  runtime.observeGeneration({session: 0, generation: 1, barrier: 0, event_floor: {a: 1, b: 2}});
+  runtime.showEvents([result(1, 'a', 'Stopped'), result(2, 'b', 'Stopped'), result(3, 'a', 'Done')]);
+  assert.deepEqual([spoken, log], [['A. Stopped', 'A. Done'], [1, 3]]);
+});
+
+test('a new run hides the previous image until its first frame decodes', async () => {
+  let source = readFileSync('agent_eyes/server.py', 'utf8'), elements = {}, decodes = [], started;
   const runtime = {
-    AbortSignal, performance: {now: () => 0}, labels: {working: 'Working'}, activeDecision: null, showEvents() {}, reply: {},
-    document: {hidden: false, querySelector: () => decision, getElementById: id => elements[id] ??= (
-      {id, style: {}, lastElementChild: {style: {}}, replaceWith: frame => swapped.push(frame.src)})},
-    Image: class { decode() { return new Promise(resolve => decodes.push(resolve)); } },
-    URL: {createObjectURL: blob => blob, revokeObjectURL() {}},
-    fetch: path => new Promise((resolve, reject) => requests.push({path, resolve, reject})),
-    setTimeout() {},
-    clock: {generation: 1, started: {a: 1, b: 1}},
-    observeGeneration: value => {
-      observed.push(value.generation);
-      if (value.generation > runtime.clock.generation) runtime.clock = value;
-    },
+    AbortSignal, labels: {}, activeDecision: null, clock: {generation: 0, started: {a: 1, b: 1}}, observeGeneration() {}, showEvents() {}, setTimeout() {},
+    document: {hidden: true, querySelector: () => ({}), getElementById: id => elements[id] ??= (
+      {id, style: {}, lastElementChild: {style: {}}, replaceWith: frame => { elements[id] = frame; }})},
+    fetch: async () => ({json: async () => ({generation: 0, started, events: [], workers: {c: {pointer: {x: 0, y: 0}}}})}),
+    Image: class { style = {}; decode() { return new Promise((resolve, reject) => decodes.push([resolve, reject])); }
+      replaceWith(frame) { elements[this.id] = frame; } },
+    URL: {createObjectURL: () => '', revokeObjectURL() {}},
   };
-  vm.runInNewContext(code, runtime);
+  vm.runInNewContext(source.slice(source.indexOf('function movePointer('), source.indexOf("preview('a');")), runtime);
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  const respond = async (tag, x, clock) => {
-    runtime.preview('a');
-    await settle();
-    const headers = {'X-Preview-State': 'working', 'X-Pointer-X': x, 'X-Pointer-Y': x, ETag: tag,
-                     'X-Clock': JSON.stringify(clock)};
-    requests.at(-1).resolve({ok: true, headers: {get: key => headers[key]}, blob: async () => tag});
-    await settle();
-  };
-  const workers = {a: {status: 'working'}, b: {status: 'working'}, c: {status: 'idle', pointer: {x: 0, y: 0}}};
-  const restarted = {generation: 6, started: {a: 6, b: 5}};
-  await settle();
-  const first = {generation: 1, started: {a: 1, b: 1}}, firstHeaders = {'X-Clock': JSON.stringify(first), ETag: 'early'};
-  requests[0].resolve({ok: true, headers: {get: key => firstHeaders[key]}, blob: async () => 'early'});
-  await settle();  // the first frame waits for the delayed initial /status
-  assert.deepEqual([requests.length, decodes.length], [3, 0]);
-  requests[2].resolve({json: async () => ({...first, decision_id: null, events: [],
-    workers: {...workers, a: {status: 'idle'}, b: {status: 'idle'}}})});
-  await settle();
-  decodes.shift()();
-  await settle();
-  await respond('old', '0.25', {generation: 5, started: {a: 1, b: 5}});  // B restarted, unseen by the page
-  assert.deepEqual([observed, runtime.clock.generation, requests.length, decodes.length, swapped], [[1], 1, 4, 1, ['early']]);
-  runtime.clock = restarted;  // a voice reply advances the clock before /status shows the new labels
-  await respond('lost', '0.5', restarted);  // fetches /status for the new run's labels
-  decodes.shift()();  // the earlier run's frame finishes decoding before /status answers
-  await settle();
-  assert.equal(requests.at(-1).path, '/status');
-  requests.at(-1).reject(new Error('status timed out'));
-  await settle();
-  assert.deepEqual([requests.length, swapped, runtime.clock.generation, decodes.length], [6, ['early'], 6, 0]);
-  await respond('new', '0.75', restarted);
-  assert.deepEqual([requests.length, requests.at(-1).path, elements['st-b'].textContent, elements['ptr-a'].style.transform],
-    [8, '/status', 'idle', 'translate(25%,25%)']);
-  requests.at(-1).resolve({json: async () => ({...restarted, decision_id: 'd1', events: [], workers})});
-  await settle();
-  assert.deepEqual([observed, decision.hidden, elements['st-b'].textContent, elements['ptr-a'].style.transform],
-    [[1, 6], false, 'Working', 'translate(75%,75%)']);
-  decodes.shift()();
-  await settle();
-  assert.deepEqual(swapped, ['early', 'new']);
-  await respond('stale', '0.1', {generation: 6, started: {a: 1, b: 5}});
-  assert.deepEqual([elements['ptr-a'].style.transform, decodes.length], ['translate(75%,75%)', 0]);
+  const decode = async (start, outcome) => { runtime.showFrame('a', 'same', null, start); await settle(); decodes.shift()[outcome](); await settle(); };
+  started = {a: 1, b: 1}; await runtime.refresh(); await decode(1, 0);
+  const old = elements['img-a'];
+  runtime.onTaskClock(started = {a: 2, b: 1}); assert.equal(old.style.visibility, 'hidden');  // /voice start before /status
+  await runtime.refresh(); await decode(2, 1);  // a failed decode keeps it hidden
+  assert.deepEqual([elements['img-a'], old.style.visibility], [old, 'hidden']);
+  await decode(2, 0); assert.deepEqual([elements['img-a'] !== old, elements['img-a'].style.visibility], [true, undefined]);
 });
 
 test('a narrower or negated request preserves a pending global stop', async () => {
